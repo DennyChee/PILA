@@ -2,7 +2,7 @@
 # Usage:       tests/integration/smoke_all_methods.sh [scenario_id] [manifest]
 #              (defaults: G1_N4_moving_n0000, runs/_pilot_scenarios/manifest.csv)
 # Description: End-to-end smoke test of the comparison pipeline with TINY settings (plumbing, not science):
-#              PILA (4 epochs) -> predict; MCMC (2 dates, NBay 2000, 1 start, offset fit) incl. a RESUME call that
+#              PILA (4 epochs) -> predict; MCMC (2 dates, NBay 2000, 1 start, offset none) incl. a RESUME call that
 #              must skip; vbICA (N=3, max_steps 800) -> IC fields -> grouping (oracle K) -> per-group MCMC (2 dates)
 #              -> import; contract validation of every run; shared scorer; compare.py with figures and the
 #              same-pixels check. Everything goes to a NEW directory runs/_smoke/<timestamp>/ (nothing overwritten).
@@ -32,7 +32,7 @@ python methods/pila/predict.py --checkpoint "$CKPT" --scenario-id "$SCENARIO" --
 
 echo "[2/7] MCMC: export -> 2 dates -> resume call (must skip) -> import"
 MC="$RUNS/mcmc/$SCENARIO/smoke"
-python -m methods.mcmc.export --scenario-id "$SCENARIO" --manifest "$MANIFEST" --offset fit --n-starts 1 --n-bay 2000 --out "$MC" > /dev/null
+python -m methods.mcmc.export --scenario-id "$SCENARIO" --manifest "$MANIFEST" --offset none --n-starts 1 --n-bay 2000 --out "$MC" > /dev/null
 "$MATLAB_BIN" -batch "addpath('methods/mcmc'); run_iclassic_perdate('$MC', '$MCMC_REPO', [10 30])" > "$OUT/mcmc.log" 2>&1
 "$MATLAB_BIN" -batch "addpath('methods/mcmc'); run_iclassic_perdate('$MC', '$MCMC_REPO', [10 30])" > "$OUT/mcmc_resume.log" 2>&1
 grep -q "identical settings, skipping" "$OUT/mcmc_resume.log" || { echo "FAIL: resume did not skip"; exit 1; }
@@ -45,7 +45,7 @@ methods/vbica/run_vbica.sh "$VB" 3 1 > "$OUT/vbica.log" 2>&1
 
 echo "[4/7] vbICA: grouping (oracle K) -> per-group MCMC (2 dates) -> import"
 python -m methods.vbica.perepoch export --run "$VB" --manifest "$MANIFEST" --n-comp 3 --rule overlap_cluster \
-    --offset fit --n-starts 1 --n-bay 2000 > "$OUT/vbica_group.log"
+    --offset none --n-starts 1 --n-bay 2000 > "$OUT/vbica_group.log"
 for GROUP in "$VB"/group_*; do
     "$MATLAB_BIN" -batch "addpath('methods/mcmc'); run_iclassic_perdate('$GROUP', '$MCMC_REPO', [10 30])" >> "$OUT/vbica_group.log" 2>&1
 done

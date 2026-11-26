@@ -4,7 +4,7 @@ MCMC code stays in its own repo: `iclassic_insar.m` (original, untouched) and `i
 optional free offset; added 2026-11-23) in `${MCMC_REPO}` (github.com/DennyChee/insar-classical-inversion).
 
 ```bash
-python -m methods.mcmc.export --scenario-id <id> --out runs/mcmc/<id>/<run_id> --offset fit --n-starts 3
+python -m methods.mcmc.export --scenario-id <id> --out runs/mcmc/<id>/<run_id> --offset none --n-starts 3
 matlab -batch "addpath('methods/mcmc'); run_iclassic_perdate('runs/mcmc/<id>/<run_id>', '<MCMC_REPO>')"
 python -m methods.mcmc.import_results --run runs/mcmc/<id>/<run_id>
 ```

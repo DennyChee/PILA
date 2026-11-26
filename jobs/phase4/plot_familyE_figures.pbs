@@ -1,0 +1,31 @@
+#!/bin/bash
+# Usage:       qsub jobs/phase4/plot_familyE_figures.pbs
+# Description: Render the Phase 4 family E (separation sweep) sanity-check sheets (245 PNGs) and re-pack the
+#              figure tarball for download. Reads runs/scenarios/phase4_v2 (read-only); writes
+#              figures/phase4_v2_scenario_figures/E_separation_sweep/ and figures/phase4_v2_scenario_figures_20261124.tar.gz.
+# Date:        2026-11-24
+#PBS -N p4_figs_E
+#PBS -P eos_btaisne
+#PBS -q qintel_wfly
+#PBS -l select=1:ncpus=1:mem=8gb
+#PBS -l walltime=02:00:00
+#PBS -j oe
+#PBS -o /eos-rs/INSAR_processing/denny/PILA/jobs/phase4/logs/plot_familyE_figures.log
+
+set -e
+REPO="/eos-rs/INSAR_processing/denny/PILA"
+FIG_DIR="figures/phase4_v2_scenario_figures"
+TARBALL="figures/phase4_v2_scenario_figures_20261124.tar.gz"
+
+echo "[1/3] Activating the pila environment on $(hostname)..."
+source /eos-rs/miniconda3/etc/profile.d/conda.sh
+conda activate pila
+cd "$REPO"
+
+echo "[2/3] Rendering family E sheets (245) + overview..."
+python -m scenarios.plot_phase4_scenarios --only E
+
+echo "[3/3] Re-packing ${TARBALL}..."
+tar -czf "$TARBALL" "$FIG_DIR"
+ls -lh "$TARBALL"
+echo "Done. Output saved to ${FIG_DIR}/E_separation_sweep and ${TARBALL}"

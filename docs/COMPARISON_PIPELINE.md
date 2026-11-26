@@ -28,9 +28,10 @@ manifest.csv               ──►  vbICA  methods/vbica/{export.py, run_vbica
 | 3 methods x 7 scenarios (Mogi static/moving, Sun69, Okada, K=3, masked, real MintPy): 21/21 cells pass, same pixels, truth fits the exported data at the noise level | `scenarios/make_test_scenarios.py` + `tests/integration/submit_pipeline_matrix.sh` (PBS, one job per scenario) + `run_pipeline_matrix.py --aggregate` |
 
 ## Fixed rules (user decisions 2026-11-23)
-* Oracle K for every method in the main track; free per-date constant offset for every method
-  (MCMC parameter, vbICA per group, PILA residual) -- `--offset fit` is an explicit, required argument.
-* MCMC noise scale = std(data) (original), to be revisited.
+* Oracle K for every method in the main track.
+* NO per-date offset (user 2026-11-24: never used in past MCMC/vbICA runs; not implemented now) --
+  `--offset none` is the comparison rule; the `fit` option exists in code but is NOT used.
+* MCMC noise scale = std(data) (original, as in all past runs incl. MCMC on vbICA ICs). No sampled sigma.
 * Real data: each method reads MintPy itself; the manifest fixes the preparation settings.
 * Rank on `rms_phys_vs_clean_mm` (per-date demeaned) and the parameter scores; `rms_recon_vs_data_mm` is
   reported but not comparable across methods.

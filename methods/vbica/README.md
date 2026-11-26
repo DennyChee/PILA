@@ -6,7 +6,7 @@ working directory inside the run directory (vbICA resolves every path relative t
 ```bash
 python -m methods.vbica.export --scenario-id <id> --out runs/vbica/<id>/<run_id>
 methods/vbica/run_vbica.sh runs/vbica/<id>/<run_id> <N> 1                  # decomposition + IC fields
-python -m methods.vbica.perepoch export --run runs/vbica/<id>/<run_id> --n-comp <N> --rule overlap_cluster --offset fit
+python -m methods.vbica.perepoch export --run runs/vbica/<id>/<run_id> --n-comp <N> --rule overlap_cluster --offset none
 matlab -batch "addpath('methods/mcmc'); run_iclassic_perdate('runs/vbica/<id>/<run_id>/group_<g>', '<MCMC_REPO>')"   # each group
 python -m methods.vbica.perepoch import --run runs/vbica/<id>/<run_id>
 ```

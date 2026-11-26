@@ -47,7 +47,7 @@ def pixel_index(llh, scenario):
     return rows, cols
 
 
-def export_groups(run_dir, row, n_comp, rule, n_groups=None, groups=None, fit_offset=True, n_starts=1, n_bay=10000,
+def export_groups(run_dir, row, n_comp, rule, n_groups=None, groups=None, fit_offset=False, n_starts=1, n_bay=10000,
                   model=None):
     """Group ICs, rebuild per-group fields, write per-date MCMC inputs per group; return the decision record."""
     with open(os.path.join(run_dir, 'export.json')) as handle:
@@ -172,7 +172,7 @@ def main():
     parser.add_argument('--rule', default='overlap_cluster')
     parser.add_argument('--n-groups', type=int, default=None, help='default: manifest n_sources (oracle K)')
     parser.add_argument('--groups', default=None, help='explicit groups, e.g. "0,2;1" (0-based IC indices)')
-    parser.add_argument('--offset', choices=('fit', 'none'), help="required for export: 'fit' = agreed comparison rule")
+    parser.add_argument('--offset', choices=('fit', 'none'), help="required for export: 'none' = comparison rule (no offset); 'fit' NOT used")
     parser.add_argument('--n-starts', type=int, default=1)
     parser.add_argument('--n-bay', type=int, default=10000)
     args = parser.parse_args()

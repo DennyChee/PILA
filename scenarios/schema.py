@@ -192,14 +192,22 @@ def make_source(model, params_per_date, peak_los_mm=None):
     return entry
 
 
-def write_truth(path, scenario_id, tracks, dates, sources, ref_date='', noise=None, notes='', overwrite=False):
-    """Write <id>_truth.json in schema pila-truth/1 (see header). Refuses to overwrite unless overwrite=True."""
+def write_truth(path, scenario_id, tracks, dates, sources, ref_date='', noise=None, notes='', overwrite=False,
+                extra=None):
+    """
+    Write <id>_truth.json in schema pila-truth/1 (see header). Refuses to overwrite unless overwrite=True.
+    extra: optional dict of additional top-level keys (e.g. catalogue metadata); may not replace schema keys.
+    """
     if os.path.exists(path) and not overwrite:
         raise FileExistsError(f"{path} exists; not overwriting")
     truth = dict(schema=TRUTH_SCHEMA, scenario_id=scenario_id, tracks=list(tracks),
                  dates=[str(d).replace('-', '') for d in dates], ref_date=str(ref_date).replace('-', ''),
                  frame='local ENU metres; origin = scene origin of x_m/y_m', sources=list(sources),
                  noise=dict(noise or {}), notes=notes)
+    for key, value in (extra or {}).items():
+        if key in truth:
+            raise ValueError(f"extra key {key!r} would replace a schema key")
+        truth[key] = value
     problems = validate_truth(truth)
     if problems:
         raise ValueError(f"invalid truth for {scenario_id}: {problems}")

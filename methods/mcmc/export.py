@@ -101,7 +101,7 @@ def main():
     parser.add_argument('--n-sources', type=int, default=None, help='default: manifest n_sources (oracle K)')
     parser.add_argument('--prior-file', default=None, help='default: the same prior file PILA uses for the model')
     parser.add_argument('--offset', required=True, choices=('fit', 'none'),
-                        help="'fit' = free per-date constant offset (the agreed comparison rule); explicit on purpose")
+                        help="'none' = comparison rule (no offset, as in all past runs); 'fit' = free per-date constant offset, NOT used")
     parser.add_argument('--n-starts', type=int, default=1, help='cold random starts per date (best kept)')
     parser.add_argument('--n-bay', type=int, default=10000)
     args = parser.parse_args()

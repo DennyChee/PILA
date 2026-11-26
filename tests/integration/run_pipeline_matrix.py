@@ -6,7 +6,7 @@
 #              (plumbing, not science). For each cell it records PASS / FAIL / EXPECTED-REFUSAL and the error, then
 #              runs compare.py and checks: contract validity, identical pixel sets per scenario, and a few known
 #              answers on the run dates (noise-free K=1: MCMC must recover the source; every truth row must score).
-#              Settings: PILA 3 epochs; MCMC 3 dates, 1 start, NBay 2000, offset fit; vbICA N = K + 2,
+#              Settings: PILA 3 epochs; MCMC 3 dates, 1 start, NBay 2000, offset none; vbICA N = K + 2,
 #              max_steps 400, oracle-K grouping, per-group MCMC on the same 3 dates.
 #              Output: --out (default NEW runs/_test_matrix/<timestamp>/); per job matrix_<tag>.csv. Parallel PBS jobs
 #              (one per scenario, same --out, different --tag) are combined by --aggregate (checks + compare.py).
@@ -72,7 +72,7 @@ def run_pila(row, manifest, runs, out, log):
 def run_mcmc(row, manifest, runs, date_idx, mcmc_repo, log):
     sid = row['scenario_id']
     run_dir = os.path.abspath(os.path.join(runs, 'mcmc', sid, RUN_NAME))
-    sh([sys.executable, '-m', 'methods.mcmc.export', '--scenario-id', sid, '--manifest', manifest, '--offset', 'fit',
+    sh([sys.executable, '-m', 'methods.mcmc.export', '--scenario-id', sid, '--manifest', manifest, '--offset', 'none',
         '--n-starts', '1', '--n-bay', '2000', '--out', run_dir], log)
     matlab_perdate(run_dir, date_idx, mcmc_repo, log)
     sh([sys.executable, '-m', 'methods.mcmc.import_results', '--run', run_dir, '--manifest', manifest], log)
@@ -97,7 +97,7 @@ def run_vbica(row, manifest, runs, date_idx, mcmc_repo, log):
             handle.write(f"\n[matrix] data rank below requested N -> retrying vbICA with N = {n_comp}\n")
         sh(['methods/vbica/run_vbica.sh', run_dir, str(n_comp), '1'], log)
     sh([sys.executable, '-m', 'methods.vbica.perepoch', 'export', '--run', run_dir, '--manifest', manifest,
-        '--n-comp', str(n_comp), '--rule', 'overlap_cluster', '--offset', 'fit', '--n-starts', '1', '--n-bay', '2000'], log)
+        '--n-comp', str(n_comp), '--rule', 'overlap_cluster', '--offset', 'none', '--n-starts', '1', '--n-bay', '2000'], log)
     for group_dir in sorted(__import__('glob').glob(os.path.join(run_dir, 'group_*'))):
         matlab_perdate(group_dir, date_idx, mcmc_repo, log)
     sh([sys.executable, '-m', 'methods.vbica.perepoch', 'import', '--run', run_dir, '--manifest', manifest], log)
