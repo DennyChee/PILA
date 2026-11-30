@@ -1,0 +1,20 @@
+#!/bin/bash
+#PBS -N p4v3_fig_C
+#PBS -P eos_btaisne
+#PBS -q qintel_wfly
+#PBS -l select=1:ncpus=1:mem=8gb
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#PBS -o /eos-rs/INSAR_processing/denny/PILA/jobs/phase4_v3/logs/pbs_plot_v3_C.log
+# Render phase4_v3 scenario sheets for family C (E3 reference pixel moved to (124, 3), 2026-11-26)
+set -e
+REPO="/eos-rs/INSAR_processing/denny/PILA"
+LOG="$REPO/jobs/phase4_v3/logs/plot_v3_C.log"
+exec > "$LOG" 2>&1      # write the log ourselves: the PBS -o copy went missing for the last figure job
+echo "[1/2] Activating pila on $(hostname) at $(date)..."
+source /eos-rs/miniconda3/etc/profile.d/conda.sh
+conda activate pila
+cd "$REPO"
+echo "[2/2] Rendering family C sheets..."
+python -u -m scenarios.plot_phase4_scenarios --scenarios runs/scenarios/phase4_v3 --out figures/phase4_v3_scenario_figures --only C
+echo "Done at $(date). Output saved to figures/phase4_v3_scenario_figures"

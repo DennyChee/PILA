@@ -1,0 +1,26 @@
+#!/bin/bash
+#PBS -N ok16_fit
+#PBS -P eos_btaisne
+#PBS -q qintel_wfly
+#PBS -l select=1:ncpus=8:mem=32gb
+#PBS -l walltime=06:00:00
+#PBS -j oe
+#PBS -o /eos-rs/INSAR_processing/denny/PILA/jobs/vbica_offset_okada16/logs/pbs_l1_okada16_fit.log
+# Level-1 offset test, Okada, arm 'fit': 3 dates x 16 random starts (keep lowest misfit), NBay 2000, then the winners' chains.
+# ~170 s per start -> ~2.3 h + ~10 min of chains.
+set -e
+REPO="/eos-rs/INSAR_processing/denny/PILA"
+RUN="runs/_tests/vbica_offset_level1_mcmc_16starts/A_okada_linear_static_G_E1/fit"
+LOG="$REPO/jobs/vbica_offset_okada16/logs/l1_okada16_fit.log"
+exec > "$LOG" 2>&1                       # own log (the PBS -o copy has gone missing before)
+cd "$REPO"
+source /usr/local/Modules/init/bash 2>/dev/null || true
+module load matlab/R2023b-u9
+MATLAB=$(command -v matlab)
+MCMC_REPO="/eos-rs/INSAR_processing/denny/matlab/synthetic_deformation/Volcano_Deformation"
+echo "[$(date)] host $(hostname), matlab $MATLAB, run $RUN"
+echo "[$(date)] 1/2 per-date MCMC (16 random starts, keep lowest misfit)"
+"$MATLAB" -batch "addpath('methods/mcmc'); run_iclassic_perdate('$RUN', '$MCMC_REPO')"
+echo "[$(date)] 2/2 re-run winning seeds with chains saved"
+"$MATLAB" -batch "addpath('methods/mcmc'); rerun_with_chain('$RUN', '$MCMC_REPO', [1 2 3])"
+echo "[$(date)] Done. Output saved to $RUN"

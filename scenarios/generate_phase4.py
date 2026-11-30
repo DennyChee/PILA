@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# Usage:       python -m scenarios.generate_phase4 [--out runs/scenarios/phase4_v2] [--seed 20261124] [--only A,B,C,D]
+# Usage:       python -m scenarios.generate_phase4 [--out runs/scenarios/phase4_v3] [--seed 20261124] [--only A,B,C,D]
 #                  [--dry-run]
 # Description: Phase 4 synthetic scenario catalogue (docs/PHASE4_CATALOGUE_DRAFT.md, decisions 2026-11-23/24) in the
 #              common scenario format (scenarios/schema.py), registered in <out>/manifest.csv, plus
@@ -60,6 +60,12 @@ from scenarios.schema import PARAM_NAMES, make_source, source_los_m, write_scena
 # --- Fixed inputs --------------------------------------------------------------------------------------------------
 NOISE_DIR = 'synthetic/multisource/pila_stacks_v2/noise_sets'
 NOISE_SETS = ['E1', 'E2', 'E3']
+# Reference pixel (row, col) used INSTEAD of the noise set's own MintPy reference (user decision 2026-11-26).
+# E3's MintPy reference (89, 15) = (-18.6, -8.2) km sat close enough to some fixed layouts that up to 14 % of a
+# source's peak leaked into it (57/339 fixed scenes > 5 %). (124, 3) = (-23.1, -19.7) km: worst leak over every
+# catalogue source 4.7 % (E1/E2: 4.8/4.7 %), E3 pixel std typical (33.4 vs median 34.7 mm), referenced RMS 19.7 vs
+# 20.1 mm. Re-referencing real noise to another pixel = MintPy reference_point.py; the raw noise files are untouched.
+REF_PIXEL_OVERRIDE = {'E3': (124, 3)}
 GRID_H5_NOTE = 'TA69 separable grid via synthetic.multisource.make_pila_stack.load_ta69_geometry'
 COMSOL_MAPS = {'flat': 'data/comsol/wk6_chambers_inversion_20260928/maps/wk6_surface_maps_flat.npz',
                'cone': 'data/comsol/wk6_chambers_inversion_20260928/maps/wk6_surface_maps_cone.npz'}
@@ -209,14 +215,15 @@ def load_noise_set(set_id):
         noise_mm = handle['noise_mm'].astype(np.float64)
     meta = json.load(open(json_path))
     n_cols = noise_mm.shape[2]
-    ref_pixel = divmod(int(meta['ref_pixel_flat']), n_cols)
+    ref_pixel_mintpy = divmod(int(meta['ref_pixel_flat']), n_cols)
+    ref_pixel = REF_PIXEL_OVERRIDE.get(set_id, ref_pixel_mintpy)      # see REF_PIXEL_OVERRIDE
     day = lambda s: datetime.strptime(s, '%Y%m%d')
     days = np.array([(day(d) - day(meta['ref_date'])).days for d in meta['acq_dates']], dtype=np.float64)
     if np.any(np.diff(days) <= 0) or days[0] <= 0:
         raise ValueError(f'{set_id}: dates not strictly increasing after the reference date')
     noise_ref_mm = reference(noise_mm, ref_pixel)
     return dict(set_id=set_id, noise_ref_mm=noise_ref_mm, dates=list(meta['acq_dates']), ref_date=meta['ref_date'],
-                ref_pixel=ref_pixel, tau=days / days[-1], rms_mm=float(np.sqrt(np.mean(noise_ref_mm ** 2))),
+                ref_pixel=ref_pixel, ref_pixel_mintpy=ref_pixel_mintpy, tau=days / days[-1], rms_mm=float(np.sqrt(np.mean(noise_ref_mm ** 2))),
                 window_kind=meta.get('window_kind', ''))
 
 
@@ -404,8 +411,16 @@ def write_one(out_dir, scenario_id, family, behaviour, layout, sources_spec, noi
         signal_mm += field_mm
         truth_sources.append(make_source(source['model'], table, own_peak_mm))
         problems += margin_problems(source['model'], table, bounds[source['model']])
+        # Reference-pixel leak, EVERY layout (fixed G included) and EVERY date, against this scenario's own
+        # reference pixel: a source signal c at the reference becomes a -c floor after referencing that no
+        # offset-free model can fit. Noise-free scenes are referenced too, so they are checked as well.
+        date_peaks_mm = np.abs(field_mm).reshape(n_dates, -1).max(axis=1)
+        active = date_peaks_mm > 0
+        leak = np.abs(field_mm[active, noise['ref_pixel'][0], noise['ref_pixel'][1]]) / date_peaks_mm[active]
+        if leak.size and leak.max() >= REF_LEAK_MAX:
+            problems.append(f"{source['model']} reference-pixel leak {leak.max():.3f} >= {REF_LEAK_MAX}")
     if problems:
-        raise ValueError(f'{scenario_id}: truth too close to the prior box: {problems}')
+        raise ValueError(f'{scenario_id}: truth too close to the prior box or reference pixel: {problems}')
     clean_mm = reference(signal_mm, noise['ref_pixel'])
     if snr is None:                                       # noise-free
         scale, noise_rms_mm = 0.0, 0.0
@@ -656,7 +671,7 @@ def append_family_e(out_dir, manifest_path, noises, geometry, sigma_ref_mm, boun
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('# Description:')[0] if __doc__ else None)
-    parser.add_argument('--out', default='runs/scenarios/phase4_v2')
+    parser.add_argument('--out', default='runs/scenarios/phase4_v3')
     parser.add_argument('--seed', type=int, default=20261124, help='random-layout seed (fixed in advance)')
     parser.add_argument('--only', default='A,B,C,D,E', help='comma list of families to generate')
     parser.add_argument('--dry-run', action='store_true', help='draw layouts and list scenarios, write nothing')
@@ -776,7 +791,7 @@ def main():
                                      args.seed)
 
     with open(os.path.join(out_dir, 'catalogue_index.json'), 'w') as handle:
-        json.dump(dict(version='phase4_v2', n_random=N_RANDOM, b_nonoise=B_NONOISE, seed=args.seed, sigma_ref_mm=sigma_ref_mm, peak_ratio=PEAK_RATIO,
+        json.dump(dict(version=os.path.basename(os.path.normpath(out_dir)), ref_pixel_override={k: list(v) for k, v in REF_PIXEL_OVERRIDE.items()}, n_random=N_RANDOM, b_nonoise=B_NONOISE, seed=args.seed, sigma_ref_mm=sigma_ref_mm, peak_ratio=PEAK_RATIO,
                        snr_main=SNR_MAIN, snr_ladder=SNR_LADDER, noise_sets=NOISE_SETS,
                        draw_rules=dict(R_XY_KM=R_XY_KM, R_XY_LIMIT_KM=R_XY_LIMIT_KM, R_DEPTH_KM=R_DEPTH_KM,
                                        R_SEP_KM=R_SEP_KM, REF_LEAK_MAX=REF_LEAK_MAX, OKADA_TOP_MIN_M=OKADA_TOP_MIN_M,

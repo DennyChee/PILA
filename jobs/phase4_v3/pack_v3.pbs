@@ -1,0 +1,25 @@
+#!/bin/bash
+#PBS -N p4v3_pack
+#PBS -P eos_btaisne
+#PBS -q qintel_wfly
+#PBS -l select=1:ncpus=1:mem=8gb
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -o /eos-rs/INSAR_processing/denny/PILA/jobs/phase4_v3/logs/pbs_pack_v3.log
+# After the 5 family render jobs: test-matrix figure + tarball of figures/phase4_v3_scenario_figures
+set -e
+REPO="/eos-rs/INSAR_processing/denny/PILA"
+LOG="$REPO/jobs/phase4_v3/logs/pack_v3.log"
+exec > "$LOG" 2>&1
+FIG_DIR="figures/phase4_v3_scenario_figures"
+TARBALL="figures/phase4_v3_scenario_figures_20261126.tar.gz"
+source /eos-rs/miniconda3/etc/profile.d/conda.sh
+conda activate pila
+cd "$REPO"
+echo "[1/2] Test-matrix figure..."
+python -u -m scenarios.plot_phase4_test_matrix --scenarios runs/scenarios/phase4_v3 --out "$FIG_DIR/overview/scenario_test_matrix.png"
+echo "[2/2] Packing ${TARBALL}..."
+if [ -e "$TARBALL" ]; then echo "ERROR: $TARBALL exists, not overwriting"; exit 1; fi
+tar -czf "$TARBALL" "$FIG_DIR"
+ls -lh "$TARBALL"
+echo "Done. Output saved to ${TARBALL}"

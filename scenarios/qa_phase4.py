@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# Usage:       python -m scenarios.qa_phase4 [--scenarios runs/scenarios/phase4_v2] [--ids id1,id2] [--max N]
+# Usage:       python -m scenarios.qa_phase4 [--scenarios runs/scenarios/phase4_v3] [--ids id1,id2] [--max N]
 # Description: INDEPENDENT QA gate for the Phase 4 catalogue (scenarios/generate_phase4.py). No inversion is
 #              submitted until every scenario passes and the user has seen the result. Deliberately does NOT reuse
 #              the generator's code path: scenes are read through PILA's own loader (load_insar_mintpy, the call
@@ -50,6 +50,9 @@ from scenarios.schema import validate_scenario, validate_truth  # noqa: E402
 CHECKS = ['schema', 'bookkeep', 'loader', 'forward', 'peak', 'intent', 'noise', 'prior', 'layout', 'comsol']
 PEAK_MM = 4.0 * 14.228681022622785          # 4 x sigma_ref (noise_summary.json)
 NOISE_DIR = 'synthetic/multisource/pila_stacks_v2/noise_sets'
+# Stated HERE independently of the generator (user decision 2026-11-26): E3 is referenced at (124, 3), not at its
+# MintPy reference. QA re-references the raw E3 cube itself at this pixel and requires the npz to use it.
+REF_PIXEL_OVERRIDE = {'E3': (124, 3)}
 COMSOL_MAPS = {'flat': 'data/comsol/wk6_chambers_inversion_20260928/maps/wk6_surface_maps_flat.npz',
                'cone': 'data/comsol/wk6_chambers_inversion_20260928/maps/wk6_surface_maps_cone.npz'}
 PRIOR_FILES = {'mogi': 'configs/mogi_paras_symdV.json', 'sun69': 'configs/sierranegra_sun69_paras_symdV.json',
@@ -359,6 +362,14 @@ def check_scenario(scenario_dir, row, manifest_rows, noise_cache, comsol_cache, 
     first_positions = tuple(round(float(v), 0) for start in start_positions for v in start)
     layout_store.setdefault((catalogue['family'], catalogue['behaviour'] + (f"_sep{catalogue['separation_km']:g}km" if 'separation_km' in catalogue else '')), []).append(
         (catalogue['layout'], first_positions))
+    # Reference-pixel leak for EVERY layout (fixed G too): own reference pixel, every date
+    for model, params, field in rendered:
+        peaks = np.abs(field).max(axis=1)
+        active = peaks > 0
+        if active.any():
+            own_leak = np.abs(field[active][:, ref_index]) / peaks[active]
+            if own_leak.max() >= 0.05:
+                problems.append(f'{model} reference-pixel leak {own_leak.max():.3f} at own reference pixel')
     if catalogue['layout'].startswith('R'):
         positions = []
         for model, params, field in rendered:
@@ -392,7 +403,7 @@ def check_scenario(scenario_dir, row, manifest_rows, noise_cache, comsol_cache, 
 
 def main():
     parser = argparse.ArgumentParser(description='Independent QA gate for the Phase 4 scenario catalogue')
-    parser.add_argument('--scenarios', default='runs/scenarios/phase4_v2')
+    parser.add_argument('--scenarios', default='runs/scenarios/phase4_v3')
     parser.add_argument('--ids', default='', help='comma list of scenario ids (default: all)')
     parser.add_argument('--max', type=int, default=0, help='check only the first N scenarios (smoke test)')
     args = parser.parse_args()
@@ -416,9 +427,13 @@ def main():
         with np.load(os.path.join(REPO_ROOT, NOISE_DIR, f'{set_id}.npz')) as handle:
             noise_mm = handle['noise_mm'].astype(np.float64)
         meta = json.load(open(os.path.join(REPO_ROOT, NOISE_DIR, f'{set_id}.json')))
+        ref_index = int(meta['ref_pixel_flat'])
+        if set_id in REF_PIXEL_OVERRIDE:
+            ref_index = REF_PIXEL_OVERRIDE[set_id][0] * noise_mm.shape[2] + REF_PIXEL_OVERRIDE[set_id][1]
         noise_cache[set_id] = dict(set_id=set_id, noise_mm=noise_mm, dates=list(meta['acq_dates']),
-                                   ref_date=meta['ref_date'], ref_index=int(meta['ref_pixel_flat']))
-        print(f'  {set_id}: noise {noise_mm.shape} {noise_mm.dtype}, ref pixel index {meta["ref_pixel_flat"]}')
+                                   ref_date=meta['ref_date'], ref_index=ref_index)
+        print(f'  {set_id}: noise {noise_mm.shape} {noise_mm.dtype}, ref pixel index {ref_index} '
+              f'(MintPy {meta["ref_pixel_flat"]})')
     bounds = {model: prior_bounds_si(model, path) for model, path in PRIOR_FILES.items()}
     if args.ids:
         wanted = set(args.ids.split(','))

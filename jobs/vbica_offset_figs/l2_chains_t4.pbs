@@ -1,0 +1,27 @@
+#!/bin/bash
+#PBS -N l2ch_t4
+#PBS -P eos_btaisne
+#PBS -q qintel_wfly
+#PBS -l select=1:ncpus=8:mem=32gb
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#PBS -o /eos-rs/INSAR_processing/denny/PILA/jobs/vbica_offset_figs/logs/pbs_l2_chains_t4.log
+# Level-2 offset test: re-run winning seeds of dates 1, 6, 12 with chains saved (t4_okada_k1_noisy)
+set -e
+REPO="/eos-rs/INSAR_processing/denny/PILA"
+exec > "$REPO/jobs/vbica_offset_figs/logs/l2_chains_t4.log" 2>&1     # own log (the PBS -o copy has gone missing before)
+cd "$REPO"
+source /usr/local/Modules/init/bash 2>/dev/null || true
+module load matlab/R2023b-u9
+MATLAB=$(command -v matlab)
+MCMC_REPO="/eos-rs/INSAR_processing/denny/matlab/synthetic_deformation/Volcano_Deformation"
+echo "[$(date)] host $(hostname), matlab $MATLAB"
+for SID in t4_okada_k1_noisy; do
+    for ARM in fit none; do
+        for GROUP in runs/_tests/vbica_offset_level2/$SID/$ARM/group_*; do
+            echo "[$(date)] $SID $ARM $(basename $GROUP)"
+            "$MATLAB" -batch "addpath('methods/mcmc'); rerun_with_chain('$GROUP', '$MCMC_REPO', [1 6 12])"
+        done
+    done
+done
+echo "[$(date)] Done."

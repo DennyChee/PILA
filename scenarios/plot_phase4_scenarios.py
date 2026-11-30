@@ -135,7 +135,7 @@ Each sheet
   maps       every epoch of the data (what the methods see); for noisy scenes the noise-free signal below it.
              One colour scale per sheet = +-largest noise-free |LOS| (noisy maps clipped), so the noise is seen
              against the signal. x = source position, o = amplitude 0, black square = reference pixel.
-  The title gives the scenario id used by the pipeline (data file runs/scenarios/phase4_v2/<id>.npz).
+  The title gives the scenario id used by the pipeline (data file runs/scenarios/phase4_v3/<id>.npz).
 """
 
 
@@ -371,8 +371,8 @@ def ladder_sheet(path, base, scenario_dir):
 
 def main():
     parser = argparse.ArgumentParser(description='Phase 4 scenario sanity-check figures (PNG)')
-    parser.add_argument('--scenarios', default='runs/scenarios/phase4_v2')
-    parser.add_argument('--out', default='figures/phase4_v2_scenario_figures')
+    parser.add_argument('--scenarios', default='runs/scenarios/phase4_v3')
+    parser.add_argument('--out', default='figures/phase4_v3_scenario_figures')
     parser.add_argument('--only', default='A,B,C,D')
     parser.add_argument('--ids', default='', help='comma list of scenario ids (default: all of --only)')
     args = parser.parse_args()
@@ -406,11 +406,12 @@ def main():
 
     overview_dir = os.path.join(out_root, 'overview')
     os.makedirs(overview_dir, exist_ok=True)
-    if not args.ids and {'A', 'B'} <= {r['family'] for r in index_rows}:
+    # Shared overview sheets only in the job that renders family A (or C): parallel per-family jobs must not race
+    if not args.ids and 'A' in families and {'A', 'B'} <= {r['family'] for r in index_rows}:
         print('[2/3] Layout overview...')
         layout_overview(os.path.join(overview_dir, 'source_positions__fixed_vs_random_layout.png'), index_rows,
                         scenario_dir)
-    if not args.ids and 'C' in {r['family'] for r in index_rows}:
+    if not args.ids and 'C' in families and 'C' in {r['family'] for r in index_rows}:
         print('[3/3] SNR-ladder sheets...')
         for base in sorted({r['behaviour'] for r in index_rows if r['family'] == 'C'}):
             ladder_sheet(os.path.join(overview_dir, f'snr_ladder__{readable_behaviour(base)}.png'), base, scenario_dir)

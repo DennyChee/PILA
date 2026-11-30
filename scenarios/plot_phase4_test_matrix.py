@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-# Usage:       python -m scenarios.plot_phase4_test_matrix [--scenarios runs/scenarios/phase4_v2]
-#                  [--out figures/phase4_v2_scenario_figures/overview/scenario_test_matrix.png]
+# Usage:       python -m scenarios.plot_phase4_test_matrix [--scenarios runs/scenarios/phase4_v3]
+#                  [--out figures/phase4_v3_scenario_figures/overview/scenario_test_matrix.png]
 # Description: ONE reference figure for the Phase 4 catalogue: a single table with every scenario group as a row
 #              (family, model, number of sources, time profile, motion, layouts, noise/SNR, scenario count) and the
 #              five inversion methods as columns (green tick = run, red cross = not run, with the reason).
@@ -177,8 +177,8 @@ def draw(table, out_path, n_total, method_totals):
 
 def main():
     parser = argparse.ArgumentParser(description='Phase 4 scenario x method test-matrix figure (PNG)')
-    parser.add_argument('--scenarios', default='runs/scenarios/phase4_v2')
-    parser.add_argument('--out', default='figures/phase4_v2_scenario_figures/overview/scenario_test_matrix.png')
+    parser.add_argument('--scenarios', default='runs/scenarios/phase4_v3')
+    parser.add_argument('--out', default='figures/phase4_v3_scenario_figures/overview/scenario_test_matrix.png')
     args = parser.parse_args()
     scenario_dir = args.scenarios if os.path.isabs(args.scenarios) else os.path.join(REPO_ROOT, args.scenarios)
     out_path = args.out if os.path.isabs(args.out) else os.path.join(REPO_ROOT, args.out)
