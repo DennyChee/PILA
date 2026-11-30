@@ -20,6 +20,7 @@ function rerun_with_chain(run_dir, mcmc_repo, date_indices)
 addpath(mcmc_repo);
 addpath(fullfile(mcmc_repo, 'modified models'));
 info = jsondecode(fileread(fullfile(run_dir, 'export.json')));
+[sa_profile, strike_wrap] = iclassic_sa_options(info);   % same SA as run_iclassic_perdate.m used
 chain_dir = fullfile(run_dir, 'chains');
 if ~exist(chain_dir, 'dir'); mkdir(chain_dir); end
 fprintf('[1/2] %s: re-running the winning seed of %d date(s) with chains saved\n', run_dir, numel(date_indices));
@@ -34,7 +35,8 @@ for t = date_indices(:)'
     t0 = tic;
     R = iclassic_multi(in_mat, 'NSources', info.n_sources, 'FitOffset', logical(info.fit_offset), ...
                        'StartMode', info.start_mode, 'Seed', stored.R.seed, 'NBay', info.n_bay, ...
-                       'Plots', false, 'SaveMat', true, 'OutDir', chain_dir);
+                       'Plots', false, 'SaveMat', true, 'OutDir', chain_dir, ...
+                       'SAProfile', sa_profile, 'StrikeWrap', strike_wrap);
     % --- Identity check: the chain must belong to the stored result ---
     gap = max(abs(R.m_best(:) - stored.R.m_best(:)) ./ max(abs(stored.R.m_best(:)), eps));
     if gap > 1e-9

@@ -110,7 +110,9 @@ def main():
                                 peak_true_mm=float(max(np.abs(source['peak_los_mm'][t]), 0))))
         print(f"[{arm}] done in {time.time() - t0:.0f}s")
 
-    out_json = os.path.join(args.out, args.scenario, 'level2_results.json')
+    # one arm per PBS job (e.g. the 16-start Okada rerun) must not overwrite the other arm's results file
+    results_name = 'level2_results.json' if len(args.arms) > 1 else f'level2_results_{args.arms[0]}.json'
+    out_json = os.path.join(args.out, args.scenario, results_name)
     with open(out_json, 'w') as handle:
         json.dump(results, handle, indent=1)
     print(f"\n{args.scenario}")
