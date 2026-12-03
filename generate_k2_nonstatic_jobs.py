@@ -4,6 +4,10 @@
 #                  [--arms slot_resid,slot_resid_dvl1u300] [--no-classical]
 #              Smoothing follow-up (2026-10-27): --arms slot_resid_curv5000,slot_resid_curv15000_dvl1u300 --no-classical
 #                  --out-dir jobs/multisource_k2_nonstatic_smooth
+#              Wide-separation W1 albums (2026-12-01): --albums-dir synthetic/multisource/pila_stacks_v2/albums_wide_k2
+#                  --expect-n-albums 10 --arms slot_resid --no-reuse --single-wave 02_W1
+#                  --pila-save-root runs/multisource_k2_wide --classical-save-root runs/multisource_k2_wide_classical
+#                  --out-dir jobs/multisource_k2_wide
 # Description: Writes PBS scripts (NOT submitted) for the non-static K=2 campaign
 #              (plan ~/.claude/plans/synthetic-tests-for-pila-smooth-candle.md, Step 5):
 #                classical  one job per album without a finished classical_k2_perdate.py result (cold per-date fits)
@@ -67,6 +71,15 @@ def main():
     parser.add_argument('--arms', default='slot_resid,slot_resid_dvl1u300',
                         help='comma-separated PILA arms (keys of ARMS)')
     parser.add_argument('--no-classical', action='store_true', help='write no classical jobs (already run)')
+    parser.add_argument('--expect-n-albums', type=int, default=90, help='album count guard (90 = non-static campaign)')
+    parser.add_argument('--pila-save-root', default=PILA_SAVE_ROOT)
+    parser.add_argument('--classical-save-root', default=CLASSICAL_SAVE_ROOT)
+    parser.add_argument('--no-reuse', action='store_true', help='do not reuse old K=2-study runs for G1 static albums')
+    parser.add_argument('--skip-existing-pila', action='store_true',
+                        help='skip PILA runs whose save dir already holds basin_best/fit_K2.npz (noise sweep 2026-12-03: '
+                             'reuse the finished W1 0.25/0.5 runs); an existing dir WITHOUT a finished fit still raises')
+    parser.add_argument('--single-wave', default=None,
+                        help='put every PILA job in this one wave (e.g. 02_W1) instead of the G1/R wave split')
     args = parser.parse_args()
     arms = args.arms.split(',')
     unknown = [arm for arm in arms if arm not in ARMS]
@@ -81,8 +94,8 @@ def main():
     print("[1/3] Listing albums...")
     albums = sorted(os.path.basename(p)[:-4] for p in glob.glob(os.path.join(PROJECT_ROOT, args.albums_dir, '*.npz'))
                     if not p.endswith('_nonoise.npz'))
-    if len(albums) != 90:
-        raise ValueError(f'expected 90 albums, found {len(albums)}')
+    if len(albums) != args.expect_n_albums:
+        raise ValueError(f'expected {args.expect_n_albums} albums, found {len(albums)}')
     print(f"  {len(albums)} albums")
 
     print("[2/3] Building jobs...")
@@ -91,9 +104,10 @@ def main():
     for album in albums:
         if args.no_classical:
             break
-        if os.path.exists(os.path.join(PROJECT_ROOT, CLASSICAL_SAVE_ROOT, album, 'score_summary.json')):
+        if os.path.exists(os.path.join(PROJECT_ROOT, args.classical_save_root, album, 'score_summary.json')):
             continue
-        command = f'python -u classical_k2_perdate.py --album {album} --albums-dir {args.albums_dir}'
+        command = (f'python -u classical_k2_perdate.py --album {album} --albums-dir {args.albums_dir} '
+                   f'--out-root {args.classical_save_root}')
         waves.setdefault('01_classical', []).append((f'k2nsC_{album}', command, f'classical per-date K=2 fit of {album}', 0))
     # PILA
     reused = {}
@@ -103,21 +117,27 @@ def main():
         for arm in arms:
             flags, what = ARMS[arm]
             for seed in seeds:
-                if arm == 'slot_resid' and album in REUSED:
+                if arm == 'slot_resid' and album in REUSED and not args.no_reuse:
                     run = REUSED[album].format(seed=seed)
                     if not glob.glob(os.path.join(PROJECT_ROOT, run, '*', 'K2', '*', '*', 'models', 'basin_best', 'fit_K2.npz')):
                         raise FileNotFoundError(f'reused run missing: {run}')
                     reused.setdefault(album, {})[seed] = run
                     continue
                 tag = f'k2ns_{album}_{arm}_seed{seed}'
-                if glob.glob(os.path.join(PROJECT_ROOT, PILA_SAVE_ROOT, tag)):
-                    raise FileExistsError(f'{PILA_SAVE_ROOT}/{tag} exists')
+                finished = glob.glob(os.path.join(PROJECT_ROOT, args.pila_save_root, tag, '*', 'K2', '*', '*', 'models',
+                                                  'basin_best', 'fit_K2.npz'))
+                if args.skip_existing_pila and finished:
+                    continue                                   # finished run reused as-is
+                if glob.glob(os.path.join(PROJECT_ROOT, args.pila_save_root, tag)):
+                    raise FileExistsError(f'{args.pila_save_root}/{tag} exists')
                 command = (f'python -u run_k2_tune_basinhop.py --album {album_rel} --seed {seed} --epochs 400 --tag {tag} '
-                           f'--save-root {PILA_SAVE_ROOT} --lr-scheduler {LR_SCHEDULER} {flags} '
+                           f'--save-root {args.pila_save_root} --lr-scheduler {LR_SCHEDULER} {flags} '
                            f'--perturbation slot_resid --settle-lr-peak-frac 0.5')
                 job = (f'k2ns_{album}_{ARM_JOB_TAG[arm]}_s{seed}', command,
                        f'{album}, {what}', seed)
-                if album.startswith('G1_'):
+                if args.single_wave:
+                    waves.setdefault(args.single_wave, []).append(job)
+                elif album.startswith('G1_'):
                     scenario = next(s for s in SCENARIOS if s in album)
                     waves.setdefault(f'{2 + SCENARIOS.index(scenario):02d}_G1_{scenario}', []).append(job)
                 else:
