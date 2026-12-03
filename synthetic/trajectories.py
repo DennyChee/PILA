@@ -147,6 +147,110 @@ def static_buildup(model_name, n_epochs, geometry, amplitude_key,
     return build_trajectory(model_name, n_epochs, start, end, profile)
 
 
+# --- Irregular acquisition dates + real-time magma-flux history -------------
+DAYS_PER_YEAR = 365.25   # Julian year; must match datasets.displacementGPS._dates_to_decimal_years
+
+
+def build_irregular_dates(start_yyyymmdd, segments):
+    """
+    Build an irregular acquisition calendar from (n_steps, step_days) segments.
+
+    Parameters
+    ----------
+    start_yyyymmdd : str                    first acquisition, 'YYYYMMDD' (epoch 0).
+    segments       : list of [int, int]     consecutive blocks of n_steps intervals of
+                                            step_days each, e.g. [[24, 12], [20, 6], [1, 90]]
+                                            (12-day, then 6-day, then one 90-day gap).
+
+    Returns
+    -------
+    dates_yyyymmdd : list[str]   1 + sum(n_steps) dates, strictly increasing.
+    t_days         : np.ndarray  float64 elapsed days since epoch 0, same length.
+    """
+    import datetime
+    start_date = datetime.datetime.strptime(start_yyyymmdd, '%Y%m%d')
+    elapsed_days = [0]
+    for n_steps, step_days in segments:
+        if int(n_steps) < 1 or int(step_days) < 1:
+            raise ValueError(f"Bad date segment {[n_steps, step_days]}: need n_steps>=1, step_days>=1")
+        for _ in range(int(n_steps)):
+            elapsed_days.append(elapsed_days[-1] + int(step_days))
+    dates_yyyymmdd = [(start_date + datetime.timedelta(days=day)).strftime('%Y%m%d')
+                      for day in elapsed_days]
+    return dates_yyyymmdd, np.array(elapsed_days, dtype=np.float64)
+
+
+def cumulative_volume_from_flux(t_days, flux_segments, volume_start_m3=0.0):
+    """
+    Exact cumulative volume change for a piecewise-constant volume-rate history.
+
+    dV(t) = volume_start + sum_seg q_seg * |[seg_start, seg_end] intersect [0, t]| / 365.25
+
+    Parameters
+    ----------
+    t_days          : array [n_epoch]   elapsed days since epoch 0.
+    flux_segments   : list of dict       {'start_day', 'end_day', 'q_m3_per_yr'}; the rate is
+                                         the CHAMBER volume rate (what Mogi dV represents).
+                                         Time not covered by any segment has zero flux.
+    volume_start_m3 : float              dV at t=0 (0 for a cumulative series referenced to
+                                         epoch 0).
+
+    Returns
+    -------
+    dv_m3 : np.ndarray [n_epoch]   cumulative chamber volume change, m^3.
+    """
+    t_days = np.asarray(t_days, dtype=np.float64)
+    dv_m3 = np.full_like(t_days, float(volume_start_m3))
+    for segment in flux_segments:
+        seg_start_day, seg_end_day = float(segment['start_day']), float(segment['end_day'])
+        if seg_end_day <= seg_start_day:
+            raise ValueError(f"Flux segment end_day <= start_day: {segment}")
+        # Days of this segment elapsed by time t (0 before it starts, full length after it ends).
+        overlap_days = np.clip(t_days, seg_start_day, seg_end_day) - seg_start_day
+        dv_m3 += float(segment['q_m3_per_yr']) * overlap_days / DAYS_PER_YEAR
+    return dv_m3
+
+
+def flux_history_trajectory(model_name, t_days, geometry, amplitude_key, flux_segments,
+                            volume_start_m3=0.0):
+    """
+    Static-geometry trajectory whose amplitude follows a real-time flux history.
+
+    Unlike build_trajectory (which interpolates over the epoch INDEX), the amplitude here
+    is a function of real elapsed time, so irregular sampling produces the physically
+    correct interval volume changes (a 90-day gap carries 7.5x the change of a 12-day step).
+
+    Parameters
+    ----------
+    model_name    : 'mogi' | 'sun69' (volume amplitude 'dV').
+    t_days        : array [n_epoch] elapsed days since epoch 0.
+    geometry      : dict of fixed physical SI params (everything except amplitude_key).
+    amplitude_key : 'dV'.
+    flux_segments, volume_start_m3 : see cumulative_volume_from_flux.
+
+    Returns
+    -------
+    param_names, params_per_epoch [n_epoch, n_param] (physical SI).
+    """
+    if model_name not in FORWARD_MODELS:
+        raise ValueError(f"Unknown model '{model_name}'")
+    if amplitude_key != 'dV':
+        raise ValueError("flux_history_trajectory needs a volume amplitude ('dV'); "
+                         f"got '{amplitude_key}'")
+    param_names = FORWARD_MODELS[model_name][1]
+    missing = [name for name in param_names if name != amplitude_key and name not in geometry]
+    if missing:
+        raise ValueError(f"geometry missing {missing} for {model_name}")
+    n_epochs = len(t_days)
+    params = np.zeros((n_epochs, len(param_names)), dtype=np.float64)
+    for j, name in enumerate(param_names):
+        if name == amplitude_key:
+            params[:, j] = cumulative_volume_from_flux(t_days, flux_segments, volume_start_m3)
+        else:
+            params[:, j] = float(geometry[name])
+    return param_names, params
+
+
 # --- Bounds check against a PILA *_paras.json -------------------------------
 def to_paras_value(model_name, param_name, value_si, dv_scale=1e5, dv_shift=-1e7):
     """

@@ -1,0 +1,16 @@
+{
+    "volcano": "COPY THIS FILE TO <volcano>.json AND FILL IN EVERY null",
+    "q_min_magma_m3_per_yr": null,
+    "q_max_magma_m3_per_yr": null,
+    "chamber_ratio": null,
+    "volume_floor_m3": 0.0,
+    "source": "citation(s) for the supply-rate range, e.g. Author et al. (YEAR), Table N",
+    "notes": [
+        "UNITS: MAGMA volume rate in m^3 per Julian year (365.25 d); 1 km^3/yr = 1e9 m^3/yr.",
+        "SIGN: positive = inflation / magma supply (dV latent > 0, LOS motion toward the satellite above the source); negative = withdrawal. q_min = 0 forbids any deflation step.",
+        "chamber_ratio = dV_magma / dV_chamber >= 1 (magma compressibility, ~1 + 4*mu/(3*K_m) for a point chamber, Rivalta & Segall 2008). Use 1.0 for synthetic tests whose truth is chamber volume. Derived for a pressurised chamber (Mogi); for a Sun69 sill/penny crack its applicability is NOT established -- state your choice.",
+        "BAND per interval dt (yr) on the dV (chamber) latent: [q_min/chamber_ratio*dt - floor, q_max/chamber_ratio*dt + floor].",
+        "MULTI-SOURCE (K>1): the band is applied to EACH source independently, so K sources may together exceed the whole-system supply. If q is a whole-system rate, divide it among sources yourself.",
+        "volume_floor_m3: noise slack per interval in CHAMBER m^3. Per-epoch dV estimates are noisy, so with floor=0 and q_min=0 every noise-driven negative step is penalised. A sensible choice is ~2x the per-epoch dV noise (e.g. from the scatter of dV at quiescent epochs)."
+    ]
+}

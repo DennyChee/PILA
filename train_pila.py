@@ -375,6 +375,10 @@ if __name__ == '__main__':
                    target='arch;args;use_time_in_residual'),
         CustomArgs(['--temporal_smoothness_weight'], type=float,
                    target='trainer;phys_vae;temporal_smoothness_weight'),
+        # dV flux-band penalty weight (needs a trainer.phys_vae.dv_flux_penalty block in the
+        # config; the flux values themselves come from the per-volcano flux_file).
+        CustomArgs(['--dv_flux_weight'], type=float,
+                   target='trainer;phys_vae;dv_flux_penalty;weight'),
         CustomArgs(['--loss'], type=str,
                    target='loss'),
         # UQ strided-decimation ensemble: multilook (default 1 = full res), stride n, and
