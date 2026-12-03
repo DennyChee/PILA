@@ -279,6 +279,17 @@ class DisplacementInSARSeqh5(data.Dataset):
         self.n_points = n_points
         self.series = std_series                       # [n_epoch, N]
         self.dates = dates
+        # Elapsed time per epoch in decimal years (float64); see _dates_to_decimal_years.
+        # Computed defensively: a stack whose dates are not strict, increasing calendar dates
+        # must still load for configs that never use the flux penalty (behaviour identical to
+        # before). t_years is then None, the key is omitted from the batch, and the trainer
+        # raises only if dv_flux_penalty is enabled.
+        try:
+            self.t_years = _dates_to_decimal_years(dates)
+        except ValueError as date_error:
+            print(f"  NOTE: acquisition times unavailable ({date_error}); "
+                  "dv_flux_penalty cannot be used with this stack.")
+            self.t_years = None
 
     def __len__(self):
         if self.mode == 'inference':
@@ -304,7 +315,41 @@ class DisplacementInSARSeqh5(data.Dataset):
         time_features_list = [time_feats(d, time_feat_dim=4) for d in seq_dates]
         data_dict['time_feats'] = torch.tensor(
             np.array(time_features_list, dtype=np.float32)).to(torch.float32)
+        # Real acquisition times (decimal years since the FIRST epoch of the stack) for this
+        # window. The dV flux-band penalty needs the true time between acquisitions
+        # (dt_i = t[i+1]-t[i]) because Sentinel-1 stacks mix 6/12/24-day spacing and gaps;
+        # the epoch index alone cannot tell a 12-day step from a 90-day gap. Kept float64 in the
+        # batch so the trainer's subtraction t[i+1]-t[i] is exact (cast happens after it).
+        if self.t_years is not None:
+            data_dict['t_years'] = torch.tensor(
+                self.t_years[start_idx:end_idx], dtype=torch.float64)   # [seq_len]
         return data_dict
+
+
+def _dates_to_decimal_years(date_list):
+    """
+    Convert acquisition dates to elapsed time in decimal years since the first date.
+
+    Args:
+        date_list: list of date strings, 'YYYY-MM-DD' or 'YYYYMMDD' (MintPy style).
+
+    Returns:
+        np.ndarray float64 [n_epoch]: years since date_list[0] (365.25 days per year).
+        Raises ValueError if the dates are not strictly increasing, because a flux rate
+        dV/dt is meaningless (or infinite) for unsorted or duplicated acquisitions.
+    """
+    try:
+        parsed_dates = [pd.to_datetime(str(date_string).replace('-', ''), format='%Y%m%d')
+                        for date_string in date_list]
+    except (ValueError, TypeError) as parse_error:
+        # Re-raised as ValueError so callers have a single exception type to handle.
+        raise ValueError(f"Unparseable acquisition date ({parse_error})") from parse_error
+    elapsed_days = np.array([(date - parsed_dates[0]).days for date in parsed_dates],
+                            dtype=np.float64)
+    if len(elapsed_days) > 1 and np.any(np.diff(elapsed_days) <= 0):
+        raise ValueError("Acquisition dates must be strictly increasing for the time-aware "
+                         f"dV flux penalty; got {list(date_list)[:10]}...")
+    return elapsed_days / 365.25
 
 
 class DisplacementInSARImage(data.Dataset):

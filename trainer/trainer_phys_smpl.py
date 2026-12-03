@@ -13,6 +13,7 @@ NEW METRICS ADDED:
 import numpy as np
 import torch
 import csv
+import json
 import time
 from utils.timing import PhaseTimer
 import os
@@ -148,6 +149,11 @@ class PhysVAETrainerSMPL(BaseTrainer):
                     dv_shift = float(dv_range.get('shift', 0.0))
                 # z that yields physical amplitude = 0
                 self._dv_z_center = ((-dv_shift / dv_scale) - dv_min) / (dv_max - dv_min)
+                # Full physical span of the amplitude latent (m^3 for dV). Because the z->physical
+                # map is affine, a latent step dz maps EXACTLY to a physical step
+                # d(amp) = dz * _dv_phys_range (the shift cancels in a difference). Used by the
+                # dV flux-band penalty to convert a volume rate (m^3/yr) into z-units.
+                self._dv_phys_range = (dv_max - dv_min) * dv_scale
                 # Pre-sigmoid target u0 = logit(z0) for the u-space penalty. Clamp z0 off the
                 # 0/1 asymptotes first, since logit(0/1)=+-inf (np is already imported; avoids
                 # a new `import math`). For the symmetric symdV configs z0=0.5 -> u0=0.
@@ -269,6 +275,36 @@ class PhysVAETrainerSMPL(BaseTrainer):
                   f"smoothed dims={k_ts} (geometry[:{self.temporal_smoothness_dims}]"
                   f"{'+' + str(self._dv_name) if (self.temporal_smoothness_include_dv and self._dv_dim is not None) else ''})")
 
+        # NEW: dV FLUX-BAND penalty (time-aware; replaces dV curvature when enabled).
+        # Physical idea: between two acquisitions i -> i+1 separated by dt_i years, the source
+        # volume can only change by what the magma supply allows:
+        #     Q_min * dt_i - floor  <=  dV[i+1] - dV[i]  <=  Q_max * dt_i + floor
+        # dV is CUMULATIVE (MintPy LOS referenced to the reference epoch), so dV[i+1]-dV[i] is
+        # the volume change over that interval. Inside the band the penalty is exactly 0 (dV
+        # free to vary); outside, the squared excess (in z-units, i.e. divided by the dV latent
+        # span) is penalised. Unlike curvature, the allowed change scales with the REAL time
+        # gap, so a 90-day gap may carry ~7.5x the volume change of a 12-day step.
+        # Flux values live in a per-volcano JSON (flux_file) so they are documented once with
+        # their literature source. Default disabled -> every existing config is unchanged.
+        flux_cfg = config['trainer']['phys_vae'].get('dv_flux_penalty', {}) or {}
+        self.dv_flux_enabled = bool(flux_cfg.get('enabled', False))
+        self.dv_flux_weight = float(flux_cfg.get('weight', 0.0)) if self.dv_flux_enabled else 0.0
+        # Which latent the band acts on:
+        #   'mean'   (default) -> sigmoid(posterior mean u). Deterministic; constrains the dV
+        #            TRAJECTORY only, consistent with the dV L1/L2 terms (which use the mean).
+        #   'sample' -> the reparameterised draw z_phy (what the curvature term uses). With the
+        #            KL on, two independent draws differ by sampling noise ~sqrt(2)*sigma_z, which
+        #            usually exceeds a narrow Q*dt band, so the term then mostly shrinks the dV
+        #            posterior variance (fighting the KL) instead of shaping the trajectory.
+        self.dv_flux_latent = flux_cfg.get('latent', 'mean')
+        if self.dv_flux_latent not in ('mean', 'sample'):
+            raise ValueError(f"dv_flux_penalty.latent must be 'mean' or 'sample', got {self.dv_flux_latent!r}")
+        if self.dv_flux_enabled:
+            self._init_dv_flux_band(flux_cfg)
+        elif float(flux_cfg.get('weight', 0.0)) > 0.0:
+            # e.g. --dv_flux_weight given on the CLI for a config whose block is disabled/absent.
+            print("  WARNING: dv_flux_penalty.weight > 0 but enabled=false -> the flux penalty is OFF.")
+
         # NEW: EMA prior configuration
         self.use_ema_prior = config['trainer']['phys_vae'].get('use_ema_prior', False)
 
@@ -294,6 +330,8 @@ class PhysVAETrainerSMPL(BaseTrainer):
             'dv_l1_penalty',  # L1 sparsity penalty on the dV latent (toward dV=0)
             'dv_l2_penalty',  # L2 (quadratic) sparsity penalty on the dV latent (toward dV=0)
             'temporal_smoothness',  # temporal smoothness penalty for Mogi source
+            'dv_flux_penalty',  # dV flux-band penalty (squared excess outside Q*dt band, z-units)
+            'dv_flux_frac_outside',  # fraction of consecutive-epoch intervals outside the flux band
             'c_norm',  # norm of coefficient vector
             'delta_norm',  # norm of residual vector
             's_norm',  # norm of scale parameters
@@ -467,6 +505,17 @@ class PhysVAETrainerSMPL(BaseTrainer):
                 sequence_len = data.size(1)
                 data = data.view(-1, data.size(-1))
 
+            # Real acquisition times per window [batch, seq_len] in decimal years (sequence
+            # InSAR loader only). Needed by the time-aware dV flux-band penalty; fail loudly
+            # rather than silently skip the term when the loader cannot supply dates.
+            t_years = data_dict.get('t_years', None)
+            if t_years is not None:
+                t_years = t_years.to(self.device)
+            if self.dv_flux_enabled and t_years is None:
+                raise ValueError(
+                    "dv_flux_penalty is enabled but the batch has no 't_years'. Use the "
+                    "sequence loader InSARSeqh5DataLoader (it supplies acquisition times).")
+
             self.optimizer.zero_grad()
 
             # Encode (u-space stats) with optional time features.
@@ -629,6 +678,14 @@ class PhysVAETrainerSMPL(BaseTrainer):
             # NEW: Temporal smoothness regularization for Mogi source parameters
             temporal_smoothness = self._temporal_smoothness_loss(z_phy, sequence_len)
 
+            # NEW: time-aware dV flux-band penalty (0 tensor when disabled / no sequences).
+            # Skipped during Stage-A pretraining, where the loss is the synthetic bootstrap only.
+            if self.dv_flux_enabled and epoch >= self.epochs_pretrain:
+                z_for_flux = torch.sigmoid(z_phy_stat['mean']) if self.dv_flux_latent == 'mean' else z_phy
+                dv_flux_penalty, dv_flux_frac_outside = self._dv_flux_band_loss(z_for_flux, t_years, sequence_len)
+            else:
+                dv_flux_penalty, dv_flux_frac_outside = torch.tensor(0.0, device=data.device), 0.0
+
             # Stage A: synthetic bootstrap (u-target)
             if not self.no_phy and epoch < self.epochs_pretrain:
                 synthetic_data_loss = self._synthetic_data_loss(data.shape[0])
@@ -662,6 +719,7 @@ class PhysVAETrainerSMPL(BaseTrainer):
                             + self.dv_l1_weight * dv_l1_penalty
                             + self.dv_l2_weight * dv_l2_penalty
                             + self.temporal_smoothness_weight * temporal_smoothness
+                            + self.dv_flux_weight * dv_flux_penalty
                             + self.iter_loss_weight * iter_loss)
                 else:
                     # --- ORIGINAL MODE ---
@@ -675,6 +733,7 @@ class PhysVAETrainerSMPL(BaseTrainer):
                            self.dv_l1_weight * dv_l1_penalty +
                            self.dv_l2_weight * dv_l2_penalty +
                            self.temporal_smoothness_weight * temporal_smoothness +
+                           self.dv_flux_weight * dv_flux_penalty +
                            self.iter_loss_weight * iter_loss)
                     
                     # Initialize capacity control variables for metrics (when not using capacity control)
@@ -722,6 +781,8 @@ class PhysVAETrainerSMPL(BaseTrainer):
 
             # NEW: Track temporal smoothness
             self.train_metrics.update('temporal_smoothness', temporal_smoothness.item())
+            self.train_metrics.update('dv_flux_penalty', dv_flux_penalty.item())
+            self.train_metrics.update('dv_flux_frac_outside', dv_flux_frac_outside)
 
             # NEW: Track iterative-refinement per-pass reconstruction loss
             self.train_metrics.update('iter_loss', iter_loss.item())
@@ -1186,6 +1247,132 @@ class PhysVAETrainerSMPL(BaseTrainer):
             return epoch / warmup_epochs
         else:
             return 1.0
+
+    def _init_dv_flux_band(self, flux_cfg):
+        """
+        Validate and load the dV flux-band settings (called from __init__ when enabled).
+
+        Reads the per-volcano flux file named by flux_cfg['flux_file'] (JSON) with keys:
+            q_min_magma_m3_per_yr : lower bound of MAGMA volume rate (m^3/yr; <0 = withdrawal)
+            q_max_magma_m3_per_yr : upper bound of MAGMA volume rate (m^3/yr)
+            chamber_ratio         : dV_magma / dV_chamber (>=1; magma compressibility, e.g.
+                                    1 + 4*mu/(3*K_m), Rivalta & Segall 2008). 1.0 = treat the
+                                    supply rate as a chamber-volume rate (synthetic tests).
+            volume_floor_m3       : extra slack (m^3) added to both band edges per interval,
+                                    so noise-sized dV jitter is not penalised. Default 0.
+            source / notes        : free text documenting where the numbers come from.
+        The Mogi/Sun69 dV latent is the CHAMBER volume change, so the band applied to it is
+        Q_chamber = Q_magma / chamber_ratio.
+
+        Sets: self.dv_flux_q_min_m3_per_yr, self.dv_flux_q_max_m3_per_yr (chamber rates),
+              self.dv_flux_floor_m3, self.dv_flux_file.
+        """
+        # --- Guard: only volume-amplitude sources (Mogi / Sun69 / MultiMogi) ---
+        # Okada's amplitude is 'opening' (m); its volume is L*W*opening (three latents), so a
+        # single-dim volume band does not apply. Fail loudly instead of penalising metres.
+        if self.no_phy or self._dv_name != 'dV' or not self._dv_dims:
+            raise ValueError(
+                "dv_flux_penalty requires a physics decoder with a 'dV' (volume) latent "
+                f"(Mogi/Sun69/MultiMogi); got amplitude latent {self._dv_name!r}.")
+        # --- Guard: the flux band REPLACES dV curvature (design decision 2026-12-01) ---
+        # Having both would double-constrain dV with one index-based (time-blind) term and one
+        # time-aware term; keep the experiment clean by forbidding the combination.
+        if self.temporal_smoothness_include_dv and self.temporal_smoothness_weight > 0.0:
+            raise ValueError(
+                "dv_flux_penalty replaces dV curvature: set "
+                "trainer.phys_vae.temporal_smoothness_include_dv=false (geometry curvature "
+                "can stay on).")
+        if self.dv_flux_weight <= 0.0:
+            raise ValueError("dv_flux_penalty.enabled=true but weight <= 0.")
+
+        # --- Load the per-volcano flux file ---
+        flux_file = flux_cfg.get('flux_file')
+        if not flux_file:
+            raise ValueError("dv_flux_penalty.enabled=true but no 'flux_file' was given.")
+        if not os.path.isabs(flux_file):
+            # Resolve relative to the repo root (parent of trainer/), not the shell's cwd.
+            flux_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                     flux_file)
+        if not os.path.exists(flux_file):
+            raise FileNotFoundError(f"dV flux file not found: {flux_file}")
+        with open(flux_file, 'r') as flux_handle:
+            flux_entry = json.load(flux_handle)
+        unfilled_keys = [key for key in ('q_min_magma_m3_per_yr', 'q_max_magma_m3_per_yr', 'chamber_ratio')
+                         if flux_entry.get(key) is None]
+        if unfilled_keys:
+            raise ValueError(f"Flux file {flux_file} is missing or has null values for {unfilled_keys}; "
+                             "copy configs/magma_flux/TEMPLATE.json and fill it in.")
+
+        q_min_magma_m3_per_yr = float(flux_entry['q_min_magma_m3_per_yr'])
+        q_max_magma_m3_per_yr = float(flux_entry['q_max_magma_m3_per_yr'])
+        chamber_ratio = float(flux_entry.get('chamber_ratio', 1.0))
+        volume_floor_m3 = float(flux_entry.get('volume_floor_m3', 0.0))
+        if q_max_magma_m3_per_yr < q_min_magma_m3_per_yr:
+            raise ValueError(f"Flux file {flux_file}: q_max < q_min.")
+        if chamber_ratio < 1.0:
+            raise ValueError(f"Flux file {flux_file}: chamber_ratio={chamber_ratio} < 1 is "
+                             "unphysical (magma is at least as compressible as nothing).")
+        if volume_floor_m3 < 0.0:
+            raise ValueError(f"Flux file {flux_file}: volume_floor_m3 must be >= 0.")
+
+        # Convert MAGMA supply rate -> CHAMBER volume rate (what the dV latent represents).
+        # Division by a positive ratio keeps the sign, so withdrawal bounds stay negative.
+        self.dv_flux_q_min_m3_per_yr = q_min_magma_m3_per_yr / chamber_ratio
+        self.dv_flux_q_max_m3_per_yr = q_max_magma_m3_per_yr / chamber_ratio
+        self.dv_flux_floor_m3 = volume_floor_m3
+        self.dv_flux_file = flux_file
+        print(f"  [dv_flux_penalty] ON: weight={self.dv_flux_weight}, file={flux_file}")
+        print(f"    magma Q = [{q_min_magma_m3_per_yr:.3e}, {q_max_magma_m3_per_yr:.3e}] m^3/yr, "
+              f"chamber_ratio={chamber_ratio} -> chamber Q = [{self.dv_flux_q_min_m3_per_yr:.3e}, "
+              f"{self.dv_flux_q_max_m3_per_yr:.3e}] m^3/yr; floor={volume_floor_m3:.3e} m^3; "
+              f"dV latent span={self._dv_phys_range:.3e} m^3; dV dims={self._dv_dims}")
+
+    def _dv_flux_band_loss(self, z_phy, t_years, sequence_len):
+        """
+        Time-aware dV flux-band penalty over consecutive epochs of each sequence window.
+
+        For each interval i -> i+1 with dt_i = t[i+1] - t[i] (years) and, per source,
+        dV_change_i = dV[i+1] - dV[i] (m^3, chamber volume, exact via the affine z map):
+            lower_i = Q_min * dt_i - floor,   upper_i = Q_max * dt_i + floor
+            excess_i = relu(dV_change_i - upper_i) + relu(lower_i - dV_change_i)
+        penalty = mean over (window, interval) of SUM over sources of (excess_i / dV_span)^2,
+        i.e. in z-units like the curvature term (weights O(1e3-1e4) vs rec_loss O(1e4)).
+        Summing over sources means each of K sources feels the same pull it would alone.
+
+        Args:
+            z_phy: (batch*seq_len, dim_z_phy) physical latents in (0,1): sigmoid(posterior mean)
+                   when dv_flux_penalty.latent='mean' (default), or the drawn sample for 'sample'.
+            t_years: (batch, seq_len) acquisition times in decimal years, or None.
+            sequence_len: window length, or None on non-sequence loaders.
+
+        Returns:
+            (penalty tensor scalar, fraction of (interval, source) pairs outside the band as a
+            python float). Both are 0 when disabled or inapplicable.
+        """
+        zero = torch.tensor(0.0, device=self.device)
+        if (not self.dv_flux_enabled) or z_phy is None or t_years is None \
+                or sequence_len is None or sequence_len < 2:
+            return zero, 0.0
+        batch_size = z_phy.size(0) // sequence_len
+        if batch_size * sequence_len != z_phy.size(0) or t_years.shape != (batch_size, sequence_len):
+            raise ValueError(f"dv_flux_penalty: z_phy {tuple(z_phy.shape)} / t_years "
+                             f"{tuple(t_years.shape)} do not match seq_len={sequence_len}.")
+
+        # --- Volume change per interval, in z-units (dz = d(dV)/span, affine map) ---
+        dv_latent_seq = z_phy.view(batch_size, sequence_len, -1)[:, :, self._dv_dims]  # (B, L, K)
+        dv_change_z = dv_latent_seq[:, 1:, :] - dv_latent_seq[:, :-1, :]               # (B, L-1, K)
+
+        # --- Allowed band per interval, converted from m^3 to z-units ---
+        # Subtract in the loader's float64 FIRST, then cast to the latent dtype (exact dt).
+        dt_years = (t_years[:, 1:] - t_years[:, :-1]).unsqueeze(-1).to(dv_change_z.dtype)  # (B, L-1, 1)
+        lower_z = (self.dv_flux_q_min_m3_per_yr * dt_years - self.dv_flux_floor_m3) / self._dv_phys_range
+        upper_z = (self.dv_flux_q_max_m3_per_yr * dt_years + self.dv_flux_floor_m3) / self._dv_phys_range
+
+        # --- Squared excess outside the band (exactly 0 inside it) ---
+        excess_z = torch.relu(dv_change_z - upper_z) + torch.relu(lower_z - dv_change_z)
+        penalty = excess_z.pow(2).sum(dim=-1).mean()
+        frac_outside = (excess_z > 0).float().mean().item()
+        return penalty, frac_outside
 
     def _temporal_smoothness_loss(self, z_phy, sequence_len):
         """
