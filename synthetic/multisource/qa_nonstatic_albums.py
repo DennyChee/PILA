@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # Usage:       python -m synthetic.multisource.qa_nonstatic_albums [--albums-dir synthetic/multisource/pila_stacks_v2/albums_nonstatic]
-#                  [--out-dir figures/multisource_k2_nonstatic/data_qa] [--no-figures]
+#                  [--out-dir figures/multisource_k2_nonstatic/data_qa] [--no-figures] [--layout-set G1+R|W1]
 # Description: Independent QA gate for the non-static K=2 albums (make_nonstatic_albums.py). NO inversion is submitted
 #              until every album passes and the user has seen the figures. Deliberately does NOT reuse the generator's
 #              forward model or geometry: albums are read through PILA's own loader (load_insar_mintpy, the call PILA's
@@ -19,7 +19,7 @@
 #                              reference-pixel leak < 5 %
 #              Figures (PNG): per-album QA sheet (truth time series + noise-free / noisy maps at 4 dates) and an
 #              overview of the random layouts. Exits non-zero if any album fails.
-# Date:        2026-10-26
+# Date:        2026-10-26 (2026-12-01: --layout-set W1 for make_wide_k2_albums.py; peak ratio declared here)
 
 import argparse
 import glob
@@ -40,6 +40,15 @@ EXPECTED_SCENARIOS = {'S3_static': ('constant', 'constant'), 'N1_staggered': ('l
                       'N2_opposite': ('linear', 'deflate_linear'), 'N3_pulse': ('linear', 'pulse'),
                       'N4_moving': ('linear', 'linear')}
 G1_EXPECTED = [(-6.0, 0.0, 4.0), (6.0, 0.0, 5.0)]
+# Fixed layouts, declared here independently of the generators: static (x, y, depth) km per source, N4 source-0
+# (start x, y, depth, end x, y, depth) km, noise scales, album count, and the minimum separation (km) required.
+FIXED_LAYOUTS = {
+    'G1': dict(static=G1_EXPECTED, move=[-8.0, 0.0, 5.0, -4.0, 0.0, 3.0], n_albums=40, min_sep_km=None),
+    'W1': dict(static=[(-10.0, 0.0, 4.0), (10.0, 0.0, 5.0)], move=[-12.0, 0.0, 5.0, -8.0, 0.0, 3.0], n_albums=45,
+               min_sep_km=18.0),   # make_wide_k2_albums.py (2026-12-01)
+}
+W1_SCALES = {0.0, 0.06, 0.125, 0.18, 0.25, 0.3, 0.35, 0.42, 0.5}   # 2026-12-03 noise sweep (was {0.25, 0.5})
+PEAK_RATIO_EXPECTED = 4.0          # each source's largest own peak = 4 x sigma_ref
 G1_SCALES = {0.0, 0.125, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0}
 R_SCALES = {0.0, 0.18, 0.25, 0.5, 1.0}
 FORWARD_TOL_MM, NOISE_TOL_MM = 1e-3, 1e-3
@@ -100,13 +109,13 @@ def check_album(name, albums_dir, e1_meta, sigma_ref_mm, noise_by_scale, layout_
     ref = truth['ref_pixel_flat']
 
     # --- 6 bookkeeping (names, dates) ---
-    match = re.fullmatch(r'(G1|R(\d))_(S3_static|N1_staggered|N2_opposite|N3_pulse|N4_moving)_n(\d{4})', name)
+    match = re.fullmatch(r'(G1|W1|R(\d))_(S3_static|N1_staggered|N2_opposite|N3_pulse|N4_moving)_n(\d{4})', name)
     scale = int(match.group(4)) / 1000 if match else None
     row['name_matches_truth'] = bool(match and truth['scenario'] == match.group(3)
-                                     and truth['layout_set'] == ('G1' if match.group(1) == 'G1' else 'R')
+                                     and truth['layout_set'] == (match.group(1) if match.group(1) in FIXED_LAYOUTS else 'R')
                                      and abs(truth['noise_scale'] - scale) < 1e-9
                                      and (truth['draw'] == (int(match.group(2)) if match.group(2) else None)))
-    row['scale_in_design'] = scale in (G1_SCALES if truth['layout_set'] == 'G1' else R_SCALES)
+    row['scale_in_design'] = scale in {'G1': G1_SCALES, 'W1': W1_SCALES}.get(truth['layout_set'], R_SCALES)
     iso = [f'{d[:4]}-{d[4:6]}-{d[6:]}' for d in e1_meta['acq_dates']]
     row['dates_ok'] = (data.dates == iso and twin.dates == iso and truth['dates'] == e1_meta['acq_dates']
                        and all(a < b for a, b in zip(iso, iso[1:])) and truth['ref_date'] == e1_meta['ref_date'])
@@ -138,7 +147,8 @@ def check_album(name, albums_dir, e1_meta, sigma_ref_mm, noise_by_scale, layout_
     row['forward_ok'] = row['forward_max_err_mm'] < FORWARD_TOL_MM
 
     # --- 3 peaks + 2 intent ---
-    target_mm = truth['peak_ratio'] * sigma_ref_mm
+    row['peak_ratio_ok'] = truth['peak_ratio'] == PEAK_RATIO_EXPECTED   # declared here, not read from the generator
+    target_mm = PEAK_RATIO_EXPECTED * sigma_ref_mm
     intent_ok, peak_ok = True, True
     profiles = EXPECTED_SCENARIOS[truth['scenario']]
     row['profiles_ok'] = tuple(truth['profiles']) == profiles
@@ -166,14 +176,14 @@ def check_album(name, albums_dir, e1_meta, sigma_ref_mm, noise_by_scale, layout_
             linear = all(np.allclose(v, at(v, 0.0) + tau * (at(v, 1.0) - at(v, 0.0)), atol=1e-9) for v in (x, y, depth))
             intent_ok &= bool(linear and abs(np.hypot(end[0] - start[0], end[1] - start[1]) - 4.0) < 1e-6
                               and abs(end[2] - max(0.6 * start[2], 1.5)) < 1e-6)
-            if truth['layout_set'] == 'G1':
-                intent_ok &= bool(np.allclose(start + end, [-8.0, 0.0, 5.0, -4.0, 0.0, 3.0], atol=1e-9))
+            if truth['layout_set'] in FIXED_LAYOUTS:
+                intent_ok &= bool(np.allclose(start + end, FIXED_LAYOUTS[truth['layout_set']]['move'], atol=1e-9))
             else:
                 intent_ok &= bool(2.0 <= start[2] <= 8.0)
         else:
             intent_ok &= bool(np.ptp(x) == 0 and np.ptp(y) == 0 and np.ptp(depth) == 0)
-            if truth['layout_set'] == 'G1':
-                intent_ok &= bool(np.allclose([x[0], y[0], depth[0]], G1_EXPECTED[index]))
+            if truth['layout_set'] in FIXED_LAYOUTS:
+                intent_ok &= bool(np.allclose([x[0], y[0], depth[0]], FIXED_LAYOUTS[truth['layout_set']]['static'][index]))
         if truth['layout_set'] == 'R':
             intent_ok &= bool(np.all(np.abs(x) <= 10 + 1e-9) and np.all(np.abs(y) <= 10 + 1e-9)
                               and (moving or 2.0 <= depth[0] <= 8.0))
@@ -187,6 +197,8 @@ def check_album(name, albums_dir, e1_meta, sigma_ref_mm, noise_by_scale, layout_
     row['min_separation_km'] = float(sep.min())
     if truth['layout_set'] == 'R':
         intent_ok &= bool(3.0 <= sep.min() and sep.max() <= 15.0)
+    elif FIXED_LAYOUTS[truth['layout_set']]['min_sep_km'] is not None:
+        row['separation_ok'] = bool(sep.min() >= FIXED_LAYOUTS[truth['layout_set']]['min_sep_km'] - 1e-9)
     row['intent_ok'], row['peaks_ok'] = bool(intent_ok), bool(peak_ok)
     row['ref_leak_ok'] = max(row['ref_leak_src0'], row['ref_leak_src1']) < 0.05
 
@@ -295,6 +307,8 @@ def main():
     parser.add_argument('--albums-dir', default=f'{STACKS}/albums_nonstatic_v2')
     parser.add_argument('--out-dir', default='figures/multisource_k2_nonstatic/data_qa_v2')
     parser.add_argument('--no-figures', action='store_true')
+    parser.add_argument('--layout-set', default='G1+R', choices=['G1+R', 'W1'],
+                        help='design to expect: G1+R = non-static campaign (90 albums), W1 = wide-separation K=2 (10)')
     args = parser.parse_args()
     t0 = time.time()
     if not os.path.isdir(args.albums_dir):
@@ -306,7 +320,8 @@ def main():
                    if not p.endswith('_nonoise.npz'))
     e1_meta = json.load(open(f'{STACKS}/noise_sets/E1.json'))
     sigma_ref_mm = json.load(open(f'{STACKS}/noise_sets/noise_summary.json'))['sigma_ref_mm']
-    print(f"  {len(names)} albums; expected 90 (40 G1 + 50 R)")
+    expected_n = 90 if args.layout_set == 'G1+R' else FIXED_LAYOUTS['W1']['n_albums']
+    print(f"  {len(names)} albums; expected {expected_n} ({args.layout_set})")
     with np.load(f'{STACKS}/noise_sets/E1.npz') as f:
         e1_noise_mm = f['noise_mm'].astype(np.float64).reshape(len(e1_meta['acq_dates']), -1)
     print(f"  Loaded E1 noise: shape={e1_noise_mm.shape}, dtype={e1_noise_mm.dtype}")
@@ -323,8 +338,11 @@ def main():
             qa_sheet(os.path.join(args.out_dir, 'sheets', f'{name}.png'), name, data, truth, obs_mm, sig_mm)
     table = pd.DataFrame(rows)
     table.to_csv(os.path.join(args.out_dir, 'qa_summary.csv'), index=False, float_format='%.6g')
-    design_ok = (len(names) == 90 and sum(n.startswith('G1_') for n in names) == 40
-                 and sum(n.startswith('R') for n in names) == 50)
+    if args.layout_set == 'G1+R':
+        design_ok = (len(names) == 90 and sum(n.startswith('G1_') for n in names) == 40
+                     and sum(n.startswith('R') for n in names) == 50)
+    else:
+        design_ok = len(names) == expected_n and all(n.startswith(args.layout_set + '_') for n in names)
 
     print("[3/3] Layout overview...")
     if layouts and not args.no_figures:
