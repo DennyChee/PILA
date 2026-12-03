@@ -30,13 +30,22 @@ res_dir = fullfile(run_dir, 'results');
 if ~exist(res_dir, 'dir'); mkdir(res_dir); end
 n_dates = numel(info.files);
 seeds = info.seeds(:)';
-fprintf('[1/2] %s: %d dates, model=%s, K=%d, offset=%d, %d start(s), NBay=%d\n', ...
-        info.scenario_id, n_dates, info.model, info.n_sources, info.fit_offset, numel(seeds), info.n_bay);
+[sa_profile, strike_wrap] = iclassic_sa_options(info);   % 'june'/no wrap for pre-2026-11-30 exports
+fprintf('[1/2] %s: %d dates, model=%s, K=%d, offset=%d, %d start(s), NBay=%d, SAProfile=%s, StrikeWrap=%d\n', ...
+        info.scenario_id, n_dates, info.model, info.n_sources, info.fit_offset, numel(seeds), info.n_bay, ...
+        sa_profile, strike_wrap);
 if nargin < 3 || isempty(date_indices); date_indices = 1:n_dates; end
 % Settings stored in every result (resume check); timing is stored PER RESULT so a resume or a date subset
 % never loses or under-reports it (the importer sums date_sec over the result files).
 settings = struct('model', info.model, 'n_sources', info.n_sources, 'fit_offset', logical(info.fit_offset), ...
                   'seeds', seeds, 'n_bay', info.n_bay, 'start_mode', info.start_mode, 'noise_scale', info.noise_scale);
+if isfield(info, 'sa_profile')
+    % only for exports that carry SA fields, so resuming a pre-2026-11-30 run still matches its stored settings
+    settings.sa_profile  = sa_profile;
+    settings.strike_wrap = strike_wrap;
+    % the schedule CONSTANTS too: a result made before any edit of iclassic_multi.m's schedule is refused
+    settings.sa_schedule = iclassic_multi('--sa-schedule', sa_profile);
+end
 for t = date_indices(:)'
     in_mat = fullfile(run_dir, info.files{t});
     [~, stem] = fileparts(in_mat);
@@ -70,7 +79,8 @@ for t = date_indices(:)'
     for s = 1:numel(seeds)
         R = iclassic_multi(in_mat, 'NSources', info.n_sources, 'FitOffset', logical(info.fit_offset), ...
                            'StartMode', info.start_mode, 'Seed', seeds(s), 'NBay', info.n_bay, ...
-                           'Plots', false, 'SaveMat', false, 'OutDir', res_dir);
+                           'Plots', false, 'SaveMat', false, 'OutDir', res_dir, ...
+                           'SAProfile', sa_profile, 'StrikeWrap', strike_wrap);
         start_rmse_mm(s) = R.rmse_mm;
         if isempty(best) || R.rmse_mm < best.rmse_mm     % sig_L is fixed per date, so RMSE orders the misfit
             best = R; best.seed = seeds(s);

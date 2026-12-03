@@ -1,0 +1,13 @@
+{
+    "volcano": "synthetic_flux_irregular_tight",
+    "q_min_magma_m3_per_yr": 0.0,
+    "q_max_magma_m3_per_yr": 9000000.0,
+    "chamber_ratio": 1.0,
+    "volume_floor_m3": 0.0,
+    "source": "Synthetic test design (marapi_mogi_flux_irregular*, true Q = 3e7 m3/yr in inflation phases, 0 in pause). Band = 0.2x the plausible upper bound = 0.3x the true rate; deliberately WRONG prior.",
+    "notes": [
+        "chamber_ratio = 1.0 because the synthetic truth is chamber volume (user decision 2026-12-01).",
+        "q_min = 0: any deflation step is penalised (truth has none).",
+        "volume_floor_m3 = 0: no noise slack; same band for clean and noisy cubes so the arms are comparable."
+    ]
+}

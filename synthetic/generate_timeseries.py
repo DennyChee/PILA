@@ -227,6 +227,29 @@ def generate(spec):
     n_epoch_base = len(raw_dates)
     print(f"  Base scene has {n_epoch_base} epochs")
 
+    # Optional irregular acquisition calendar (e.g. mixed 6/12/24-day spacing + a gap) to
+    # test time-aware regularisers. Keeps the epoch COUNT of the base scene, because the
+    # Marapi noise cube is a fixed 76-epoch set of per-acquisition realisations; only the
+    # dates attached to those epochs change. bperp is irrelevant here and set to zero.
+    dates_override = spec.get('dates_override')
+    if dates_override is not None:
+        override_dates, _ = traj.build_irregular_dates(dates_override['start'],
+                                                       dates_override['segments'])
+        if len(override_dates) != n_epoch_base:
+            raise ValueError(f"dates_override gives {len(override_dates)} epochs; the base scene "
+                             f"(and the Marapi noise cube) have {n_epoch_base}.")
+        raw_dates = np.array([date.encode() for date in override_dates], dtype='|S8')
+        bperp = np.zeros(n_epoch_base, dtype=np.float32)
+        base_attrs = dict(base_attrs)
+        base_attrs['REF_DATE'] = raw_dates[0]            # reference = epoch 0 (cumulative)
+        print(f"  Dates overridden: {override_dates[0]} -> {override_dates[-1]}, "
+              f"spacing segments {dates_override['segments']} (days)")
+    # Elapsed days since epoch 0 (used by real-time trajectories and recorded in the truth).
+    import datetime
+    first_date = datetime.datetime.strptime(raw_dates[0].decode(), '%Y%m%d')
+    t_days = np.array([(datetime.datetime.strptime(date.decode(), '%Y%m%d') - first_date).days
+                       for date in raw_dates], dtype=np.float64)
+
     print(f"[2/6] Building trajectory ({model_name}, {spec['trajectory']['type']})")
     tr = spec['trajectory']
     n_epochs = tr.get('n_epochs', n_epoch_base)
@@ -240,6 +263,11 @@ def generate(spec):
         moving_profile = tr.get('profiles', tr.get('profile', 'linear'))
         param_names, params = traj.build_trajectory(
             model_name, n_epochs, tr['start'], tr['end'], moving_profile)
+    elif tr['type'] == 'flux_history':
+        # Amplitude from a piecewise-constant CHAMBER volume-rate history in REAL time.
+        param_names, params = traj.flux_history_trajectory(
+            model_name, t_days[:n_epochs], tr['geometry'], tr['amplitude_key'],
+            tr['flux_segments'], tr.get('volume_start_m3', 0.0))
     else:
         raise ValueError(f"Unknown trajectory type '{tr['type']}'")
 
@@ -359,6 +387,9 @@ def generate(spec):
         'param_names': param_names,
         'param_units': _param_units(model_name, param_names),
         'epochs': dates_iso,
+        't_days': t_days[:n_epochs].tolist(),             # elapsed days since epoch 0
+        'dates_override': spec.get('dates_override'),     # None = base-scene calendar
+        'trajectory_spec': spec['trajectory'],            # incl. flux_segments if flux_history
         'params_per_epoch': params.tolist(),
         'peak_epoch_index': peak,
         'signal_rms_mm_per_epoch': rms.tolist(),

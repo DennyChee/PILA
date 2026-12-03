@@ -1,0 +1,26 @@
+#!/bin/bash
+#PBS -N l1mc_mogi
+#PBS -P eos_btaisne
+#PBS -q qintel_wfly
+#PBS -l select=1:ncpus=8:mem=32gb
+#PBS -l walltime=08:00:00
+#PBS -j oe
+#PBS -o /eos-rs/INSAR_processing/denny/PILA/jobs/vbica_offset_figs/logs/pbs_l1_mogi.log
+# Level-1 offset test via iclassic_multi MCMC (A_mogi_linear_static_G_E1): 3 arms x 3 dates, 4 starts, NBay 2000, then chains of the winners
+set -e
+REPO="/eos-rs/INSAR_processing/denny/PILA"
+exec > "$REPO/jobs/vbica_offset_figs/logs/l1_mogi.log" 2>&1     # own log (the PBS -o copy has gone missing before)
+cd "$REPO"
+source /usr/local/Modules/init/bash 2>/dev/null || true
+module load matlab/R2023b-u9
+MATLAB=$(command -v matlab)
+MCMC_REPO="/eos-rs/INSAR_processing/denny/matlab/synthetic_deformation/Volcano_Deformation"
+echo "[$(date)] host $(hostname), matlab $MATLAB"
+for ARM in control none fit; do
+    RUN="runs/_tests/vbica_offset_level1_mcmc/A_mogi_linear_static_G_E1/$ARM"
+    echo "[$(date)] [$ARM] 1/2 per-date MCMC (4 random starts, keep lowest misfit)"
+    "$MATLAB" -batch "addpath('methods/mcmc'); run_iclassic_perdate('$RUN', '$MCMC_REPO')"
+    echo "[$(date)] [$ARM] 2/2 re-run winning seeds with chains saved"
+    "$MATLAB" -batch "addpath('methods/mcmc'); rerun_with_chain('$RUN', '$MCMC_REPO', [1 2 3])"
+done
+echo "[$(date)] Done. Output saved to runs/_tests/vbica_offset_level1_mcmc/A_mogi_linear_static_G_E1"

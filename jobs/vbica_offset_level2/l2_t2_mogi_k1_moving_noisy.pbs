@@ -1,0 +1,20 @@
+#!/bin/bash
+#PBS -N l2off_t2_mogi_
+#PBS -P eos_btaisne
+#PBS -q qintel_wfly
+#PBS -l select=1:ncpus=8:mem=32gb
+#PBS -l walltime=08:00:00
+#PBS -j oe
+#PBS -o /eos-rs/INSAR_processing/denny/PILA/jobs/vbica_offset_level2/logs/l2_t2_mogi_k1_moving_noisy.log
+# vbICA offset level-2 test: offset fit vs none on existing test-matrix ICs of t2_mogi_k1_moving_noisy (12 dates, 4 starts, NBay 2000)
+set -e
+cd "/eos-rs/INSAR_processing/denny/PILA"
+source /eos-rs/miniconda3/etc/profile.d/conda.sh
+conda activate pila
+source /usr/local/Modules/init/bash 2>/dev/null || true
+module load matlab/R2023b-u9
+export MATLAB_BIN=$(command -v matlab)
+echo "[l2 t2_mogi_k1_moving_noisy] host=$(hostname) env=$CONDA_DEFAULT_ENV start $(date)"
+python -u tests/integration/run_vbica_offset_level2.py --scenario "t2_mogi_k1_moving_noisy" --source-run "test" \
+    --arms fit none --n-starts 4 --n-bay 2000 --out runs/_tests/vbica_offset_level2
+echo "[l2 t2_mogi_k1_moving_noisy] done $(date)"

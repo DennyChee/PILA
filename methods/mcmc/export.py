@@ -65,7 +65,30 @@ def write_perdate_mats(inputs_dir, tag, dates, x_m, y_m, los_e, los_n, los_u, lo
     return paths
 
 
-def export(row, out_dir, model, n_sources, prior_file, fit_offset, n_starts, n_bay, seed0=1):
+SA_PROFILES = ('full', 'june')
+
+
+def sa_settings(model, sa_profile='full', bounds_one=None):
+    """SA settings written into export.json and read by run_iclassic_perdate.m / rerun_with_chain.m.
+
+    'full' (default from 2026-11-30, DC 2026-09-28 "for ALL new runs") = slow-cooled SA with one-coordinate
+    moves, Corana step control and the best-ever state handed to MCMC; 'june' = the original short schedule
+    (only to reproduce pre-2026-11-30 runs). StrikeWrap (periodic okada strike, needs a 0-360 deg prior) is
+    switched on for okada whenever the full profile is used, as in the Agung inversions.
+    """
+    if sa_profile not in SA_PROFILES:
+        raise ValueError(f"sa_profile must be one of {SA_PROFILES}, got {sa_profile!r}")
+    strike_wrap = bool(model == 'okada' and sa_profile == 'full')
+    if strike_wrap and bounds_one is not None:
+        # iclassic_multi.m refuses StrikeWrap unless strike spans exactly 360 deg; fail HERE at export time,
+        # not hours later inside every PBS job
+        strike_span_deg = float(bounds_one[1][3]) - float(bounds_one[0][3])
+        if abs(strike_span_deg - 360.0) > 1e-9:
+            raise ValueError(f"okada strike prior spans {strike_span_deg} deg; StrikeWrap needs exactly 360 deg")
+    return dict(sa_profile=sa_profile, strike_wrap=strike_wrap)
+
+
+def export(row, out_dir, model, n_sources, prior_file, fit_offset, n_starts, n_bay, seed0=1, sa_profile='full'):
     """Write inputs/<scenario>_<date>.mat for every date + export.json; return the export dict."""
     inputs_dir = os.path.join(out_dir, 'inputs')
     if os.path.exists(os.path.join(out_dir, 'export.json')):
@@ -85,7 +108,8 @@ def export(row, out_dir, model, n_sources, prior_file, fit_offset, n_starts, n_b
                 n_starts=int(n_starts), seeds=[seed0 + s for s in range(n_starts)], n_bay=int(n_bay),
                 start_mode='random', noise_scale='data_std', prior_file=prior_file,
                 bounds_one_source=bounds_one.tolist(), dates=[d.replace('-', '') for d in stack.dates], files=files,
-                n_points=int(x_m.size), grid_shape=list(stack.mask_d.shape), track=insar_block(resolve_row(row))['geometry'])
+                n_points=int(x_m.size), grid_shape=list(stack.mask_d.shape), track=insar_block(resolve_row(row))['geometry'],
+                **sa_settings(model, sa_profile, bounds_one))
     with open(os.path.join(out_dir, 'export.json'), 'w') as handle:
         json.dump(info, handle, indent=2)
     print(f"[3/3] export.json written ({len(files)} dates, {x_m.size} points per date)")
@@ -101,9 +125,11 @@ def main():
     parser.add_argument('--n-sources', type=int, default=None, help='default: manifest n_sources (oracle K)')
     parser.add_argument('--prior-file', default=None, help='default: the same prior file PILA uses for the model')
     parser.add_argument('--offset', required=True, choices=('fit', 'none'),
-                        help="'fit' = free per-date constant offset (the agreed comparison rule); explicit on purpose")
+                        help="'none' = comparison rule (no offset, as in all past runs); 'fit' = free per-date constant offset, NOT used")
     parser.add_argument('--n-starts', type=int, default=1, help='cold random starts per date (best kept)')
     parser.add_argument('--n-bay', type=int, default=10000)
+    parser.add_argument('--sa-profile', default='full', choices=SA_PROFILES,
+                        help="'full' = Agung-retuned SA (default, all new runs); 'june' = original short SA (reproduction only)")
     args = parser.parse_args()
     rows = {row['scenario_id']: row for row in load_manifest(args.manifest)}
     row = rows[args.scenario_id]
@@ -112,7 +138,8 @@ def main():
     prior_file = args.prior_file or MODELS[model][3]
     if n_sources < 1:
         raise ValueError("K = 0 (noise-only) scenarios are not inverted with oracle K; see the K-unknown track")
-    export(row, args.out, model, n_sources, prior_file, args.offset == 'fit', args.n_starts, args.n_bay)
+    export(row, args.out, model, n_sources, prior_file, args.offset == 'fit', args.n_starts, args.n_bay,
+           sa_profile=args.sa_profile)
     print(f"Done. Output saved to {args.out}")
 
 

@@ -29,7 +29,7 @@ if REPO_ROOT not in sys.path:
 import re  # noqa: E402
 
 from methods.contract import pixel_fingerprint, write_method_output  # noqa: E402
-from methods.mcmc.export import write_perdate_mats  # noqa: E402
+from methods.mcmc.export import SA_PROFILES, sa_settings, write_perdate_mats  # noqa: E402
 from methods.pila.make_config import MODELS  # noqa: E402
 from methods.priors import prior_bounds_si  # noqa: E402
 from methods.vbica.grouping import group_ics, load_ic_fields  # noqa: E402
@@ -47,8 +47,8 @@ def pixel_index(llh, scenario):
     return rows, cols
 
 
-def export_groups(run_dir, row, n_comp, rule, n_groups=None, groups=None, fit_offset=True, n_starts=1, n_bay=10000,
-                  model=None):
+def export_groups(run_dir, row, n_comp, rule, n_groups=None, groups=None, fit_offset=False, n_starts=1, n_bay=10000,
+                  model=None, sa_profile='full'):
     """Group ICs, rebuild per-group fields, write per-date MCMC inputs per group; return the decision record."""
     with open(os.path.join(run_dir, 'export.json')) as handle:
         info = json.load(handle)
@@ -83,7 +83,8 @@ def export_groups(run_dir, row, n_comp, rule, n_groups=None, groups=None, fit_of
                            n_starts=int(n_starts), seeds=list(range(1, n_starts + 1)), n_bay=int(n_bay),
                            start_mode='random', noise_scale='data_std', prior_file=MODELS[model][3],
                            ic_members=members, dates=info['dates'],
-                           files=[os.path.relpath(f, group_dir) for f in files]), handle, indent=1)
+                           files=[os.path.relpath(f, group_dir) for f in files],
+                           **sa_settings(model, sa_profile, bounds_one)), handle, indent=1)   # same SA as the MCMC method
     with open(os.path.join(run_dir, f'grouping_N{n_comp:02d}.json'), 'w') as handle:
         json.dump(record, handle, indent=1, default=float)
     print(f"[3/3] wrote {len(groups_found)} group exports; run run_iclassic_perdate on each group_<g>/")
@@ -172,9 +173,11 @@ def main():
     parser.add_argument('--rule', default='overlap_cluster')
     parser.add_argument('--n-groups', type=int, default=None, help='default: manifest n_sources (oracle K)')
     parser.add_argument('--groups', default=None, help='explicit groups, e.g. "0,2;1" (0-based IC indices)')
-    parser.add_argument('--offset', choices=('fit', 'none'), help="required for export: 'fit' = agreed comparison rule")
+    parser.add_argument('--offset', choices=('fit', 'none'), help="required for export: 'none' = comparison rule (no offset); 'fit' NOT used")
     parser.add_argument('--n-starts', type=int, default=1)
     parser.add_argument('--n-bay', type=int, default=10000)
+    parser.add_argument('--sa-profile', default='full', choices=SA_PROFILES,
+                        help="'full' = Agung-retuned SA (default, all new runs); 'june' = original short SA (reproduction only)")
     args = parser.parse_args()
     with open(os.path.join(args.run, 'export.json')) as handle:
         scenario_id = json.load(handle)['scenario_id']
@@ -184,7 +187,8 @@ def main():
         n_groups = args.n_groups if args.n_groups is not None else int(row['n_sources'])
         if args.offset is None:
             parser.error('--offset fit|none is required for export (explicit on purpose)')
-        export_groups(args.run, row, args.n_comp, args.rule, n_groups, groups, args.offset == 'fit', args.n_starts, args.n_bay)
+        export_groups(args.run, row, args.n_comp, args.rule, n_groups, groups, args.offset == 'fit', args.n_starts,
+                      args.n_bay, sa_profile=args.sa_profile)
     else:
         import_groups(args.run, row)
     print(f"Done. Output saved to {args.run}")
