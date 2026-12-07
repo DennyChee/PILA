@@ -428,7 +428,7 @@ def main():
                                 title_line='truth vs PILA refined + guard, free offset: original (red) and curv+dVL1 '
                                            '(blue), each its own best-of-8 truth-free pick, vs classical per-date',
                                 footer_items=footer_items)
-            qa_sheet = os.path.join(PROJECT_ROOT, 'figures/multisource_k2_wide/data_qa_sweep', f'{album}.png')
+            qa_sheet = os.path.join(PROJECT_ROOT, 'figures/multisource_k2_wide/data_qa_sweep/sheets', f'{album}.png')
             if not os.path.exists(qa_sheet):
                 qa_sheet = os.path.join(PROJECT_ROOT, QA_SHEETS_DIR, f'{album}.png')
             if os.path.exists(qa_sheet):
