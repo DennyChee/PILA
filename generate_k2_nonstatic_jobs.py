@@ -8,6 +8,10 @@
 #                  --expect-n-albums 10 --arms slot_resid --no-reuse --single-wave 02_W1
 #                  --pila-save-root runs/multisource_k2_wide --classical-save-root runs/multisource_k2_wide_classical
 #                  --out-dir jobs/multisource_k2_wide
+#              Scaled-penalty subset (2026-12-07): --albums-dir synthetic/multisource/pila_stacks_v2/albums_wide_k2
+#                  --expect-n-albums 45 --album-regex '_n0(250|500)$' --arms slot_resid_curv75000_dvl1u2400 --no-classical
+#                  --no-reuse --single-wave 04_W1_cdvlx --pila-save-root runs/multisource_k2_wide
+#                  --out-dir jobs/multisource_k2_wide_cdvlx
 # Description: Writes PBS scripts (NOT submitted) for the non-static K=2 campaign
 #              (plan ~/.claude/plans/synthetic-tests-for-pila-smooth-candle.md, Step 5):
 #                classical  one job per album without a finished classical_k2_perdate.py result (cold per-date fits)
@@ -24,6 +28,7 @@
 
 import argparse
 import glob
+import re
 import json
 import os
 
@@ -43,9 +48,16 @@ ARMS = {  # arm: (extra flags, description)
     'slot_resid_curv15000_dvl1u300': ('--off-epochs 0 --ramp-epochs 0 --kl-stays-off --temporal-smoothness-weight 15000 '
                                       '--dv-l1-weight 300',
                                       'residual-guided slot move + standard penalties: curvature 15000 + dV-L1(u) 300'),
+    # 2026-12-07 wide K=2 follow-up: at 15000/300 the penalties were only ~1-2 % (curvature) and ~0.5-0.9 % (dV-L1)
+    # of rec_loss on the noisy W1 albums vs ~7-10 % / 5-7 % in the single-source runs where they helped
+    # (rec_loss is in album-standardised units, so a weight's strength depends on the album). x5 / x8 restores
+    # roughly the single-source shares.
+    'slot_resid_curv75000_dvl1u2400': ('--off-epochs 0 --ramp-epochs 0 --kl-stays-off --temporal-smoothness-weight 75000 '
+                                       '--dv-l1-weight 2400',
+                                       'residual-guided slot move + SCALED penalties: curvature 75000 + dV-L1(u) 2400'),
 }
 ARM_JOB_TAG = {'slot_resid': 'base', 'slot_resid_dvl1u300': 'dvl1', 'slot_resid_curv5000': 'curv',
-               'slot_resid_curv15000_dvl1u300': 'cdvl'}   # short PBS job-name suffix per arm
+               'slot_resid_curv15000_dvl1u300': 'cdvl', 'slot_resid_curv75000_dvl1u2400': 'cdvlx'}   # short PBS job-name suffix per arm
 REUSED = {  # G1 album -> existing tag template (same album bytes, slot_resid only)
     'G1_S3_static_n0250': 'saved/multisource_k2_tune/k2tune_snrE1n025bh_slot_resid_seed{seed}',
     'G1_S3_static_n0500': 'saved/multisource_k2_tune/k2tune_snrE1n050bh_slot_resid_seed{seed}',
@@ -78,6 +90,8 @@ def main():
     parser.add_argument('--skip-existing-pila', action='store_true',
                         help='skip PILA runs whose save dir already holds basin_best/fit_K2.npz (noise sweep 2026-12-03: '
                              'reuse the finished W1 0.25/0.5 runs); an existing dir WITHOUT a finished fit still raises')
+    parser.add_argument('--album-regex', default=None,
+                        help='keep only albums whose name matches this regex (after the --expect-n-albums check)')
     parser.add_argument('--single-wave', default=None,
                         help='put every PILA job in this one wave (e.g. 02_W1) instead of the G1/R wave split')
     args = parser.parse_args()
@@ -97,6 +111,11 @@ def main():
     if len(albums) != args.expect_n_albums:
         raise ValueError(f'expected {args.expect_n_albums} albums, found {len(albums)}')
     print(f"  {len(albums)} albums")
+    if args.album_regex:
+        albums = [album for album in albums if re.search(args.album_regex, album)]
+        if not albums:
+            raise ValueError(f'--album-regex {args.album_regex!r} matched no album')
+        print(f"  {len(albums)} albums kept by --album-regex {args.album_regex!r}")
 
     print("[2/3] Building jobs...")
     waves = {}
