@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Usage:       python generate_dv_flux_sweep_jobs.py [--dry-run]
 #                  [--weights 5e4 1.5e5 5e5 1.5e6 5e6 1.5e7] [--band plausible] [--no-nodv]
+#                  [--submit-tag stage1]   (e.g. --weights 5e7 1.5e8 5e8 --no-nodv --submit-tag stage1ext)
 # Description: Stage-1 weight sweep of the dV flux-band penalty on the irregular-date
 #              Mogi cubes (clean + noisy 13 dB), 3 seeds. Arms:
 #                nodv        : no dV temporal-coupling term (band off, dV curvature off);
@@ -74,6 +75,9 @@ def main():
     parser.add_argument("--weights", type=float, nargs="+", default=DEFAULT_WEIGHTS)
     parser.add_argument("--band", choices=sorted(BAND_FILES), default="plausible")
     parser.add_argument("--no-nodv", action="store_true", help="Skip the no-dV-term reference arm.")
+    parser.add_argument("--submit-tag", default="stage1",
+                        help="Names the submit helper + job-id file so extension batches do not collide "
+                             "(stage1 keeps the original names).")
     args = parser.parse_args()
 
     # --- [1/3] Load + check template (same asserts as the original generator) ---
@@ -140,18 +144,20 @@ def main():
                 qsub_lines.append(f"qsub {pbs_rel}")
 
     # --- [3/3] Submit helper (records job ids) ---
-    submit_rel = f"{JOBS_DIR_REL}/submit_sweep_stage1.sh"
+    submit_rel = f"{JOBS_DIR_REL}/submit_sweep_{args.submit_tag}.sh"
+    ids_name = ("submitted_job_ids.txt" if args.submit_tag == "stage1"
+                else f"submitted_job_ids_{args.submit_tag}.txt")
     # Capture each qsub's id first so a failed qsub aborts the script (an id inside
     # echo "$(qsub ...)" | tee would hide the failure); refuse to run twice.
     submit_text = ("#!/bin/bash\n# Usage: bash " + submit_rel + "  (run from the repo root)\n"
                    "# Description: submit the flux-band weight-sweep stage-1 jobs; ids -> submitted_job_ids.txt\n"
                    "# Date:        2026-12-07\nset -e\n"
-                   f'IDS="{JOBS_DIR_REL}/submitted_job_ids.txt"\n'
+                   f'IDS="{JOBS_DIR_REL}/{ids_name}"\n'
                    'if [ -e "$IDS" ]; then echo "Already submitted ($IDS exists); refusing to double-submit." >&2; exit 1; fi\n'
                    + "".join(f'JID=$(qsub "{line.split()[1]}") || {{ echo "qsub FAILED: {line.split()[1]}" >&2; exit 1; }}\n'
                              f'echo "$JID {line.split()[1]}" | tee -a "$IDS"\n' for line in qsub_lines))
     if not args.dry_run:
-        if os.path.exists(os.path.join(REPO_ROOT, submit_rel)):
+        if os.path.exists(os.path.join(REPO_ROOT, submit_rel)):  # NOTE: checked after configs are written
             raise FileExistsError(submit_rel)
         with open(os.path.join(REPO_ROOT, submit_rel), "w") as submit_file:
             submit_file.write(submit_text)
