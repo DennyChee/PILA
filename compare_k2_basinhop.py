@@ -50,6 +50,10 @@ ARMS = {  # arm label: tag template
     'observe_curv15000 (warm restarts + smoothing)': 'k2tune_snrE1{noise}bh_observe_curv15000_seed{seed}',
     'bh_slot_resid_curv15000': 'k2tune_snrE1{noise}bh_slot_resid_curv15000_seed{seed}',
     'bh_slot_resid_curv5000': 'k2tune_snrE1{noise}bh_slot_resid_curv5000_seed{seed}',
+    # responsibility-weighted gradient routing (option A, floor 0.1), added 2026-12-08;
+    # compare against the fresh 2026-12-08 observe / slot_resid reruns (same tags as above, new code)
+    'observe_route01 (warm restarts + routing)': 'k2tune_snrE1{noise}bh_observe_route01_seed{seed}',
+    'bh_slot_resid_route01': 'k2tune_snrE1{noise}bh_slot_resid_route01_seed{seed}',
 }
 CHECKPOINTS = {'final': 'fit_K2.npz', 'lowest_val': os.path.join('lowest_loss', 'fit_K2.npz'),
                'basin_best': os.path.join('basin_best', 'fit_K2.npz')}

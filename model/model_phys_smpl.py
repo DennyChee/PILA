@@ -975,6 +975,11 @@ class _MultiMogiMixin:
 
     def forward(self, z_phy:torch.Tensor, const:dict=None):
         d_los_per_source_mm = self.per_source_los_mm(z_phy)       # [B, K, N_obs] mm
+        # Keep the unsummed, PRE-routing per-source LOS (mm, graph attached) of the LAST forward call
+        # (any forward, incl. validation), so the trainer's dipole-cancellation penalty can use it
+        # without a second physics pass. The trainer reads it right after decode() and then sets it
+        # to None (releases the graph; a graph-attached attribute would also break deepcopy).
+        self.last_per_source_mm = d_los_per_source_mm
         if self.routing_enabled and torch.is_grad_enabled():
             # Gradient-routing trick: w*d + (1-w)*stopgrad(d) has the VALUE d but the gradient
             # w * (dL/dd). Summed over sources, every source k receives
