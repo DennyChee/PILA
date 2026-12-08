@@ -19,6 +19,8 @@
 #              (E2_S3_K2_separated_n035, SNR 11.8, built by make_snr_scaled_albums --nonoise-album E1_S3_K2_separated).
 #              --arms observe_route01 slot_resid_route01 (added 2026-12-08): option A responsibility-weighted gradient
 #              routing between the two Mogi slots (floor 0.1) on top of the observe / slot_resid recipes.
+#              --arms observe_cancel3e3 observe_cancel1e4 observe_cancel3e4 (added 2026-12-08): option B dipole-cancellation
+#              penalty (cancelled fraction above 0.7) at w = 3000 / 10000 / 30000 on the warm-restart recipe.
 #              Save root saved/multisource_k2_tune, tags k2tune_snr<noise-set><noise-tag>bh_<arm>_seed<S>.
 # Date:        2026-10-23
 
@@ -57,6 +59,14 @@ ARMS.update({  # Responsibility-weighted gradient routing (option A, floor 0.1),
 })
 EXTRA_FLAGS.update({'observe_route01': ' --responsibility-routing-floor 0.1',
                     'slot_resid_route01': ' --responsibility-routing-floor 0.1'})
+ARMS.update({  # Dipole-cancellation penalty (option B, threshold 0.7) on the warm-restart recipe, 2026-12-08
+    'observe_cancel3e3': ('off', 0.5, 'warm restarts + dipole-cancellation penalty w=3000'),
+    'observe_cancel1e4': ('off', 0.5, 'warm restarts + dipole-cancellation penalty w=10000'),
+    'observe_cancel3e4': ('off', 0.5, 'warm restarts + dipole-cancellation penalty w=30000'),
+})
+EXTRA_FLAGS.update({'observe_cancel3e3': ' --dipole-cancel-weight 3000',
+                    'observe_cancel1e4': ' --dipole-cancel-weight 10000',
+                    'observe_cancel3e4': ' --dipole-cancel-weight 30000'})
 OFF_EPOCHS = {arm: 0 for arm in ('slot_resid_curv15000', 'slot_resid_curv5000', 'observe_curv15000')}   # default 400
 
 

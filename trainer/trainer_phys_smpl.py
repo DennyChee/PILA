@@ -305,6 +305,36 @@ class PhysVAETrainerSMPL(BaseTrainer):
             # e.g. --dv_flux_weight given on the CLI for a config whose block is disabled/absent.
             print("  WARNING: dv_flux_penalty.weight > 0 but enabled=false -> the flux penalty is OFF.")
 
+        # NEW (2026-12-08): dipole-cancellation penalty for multi-source (K >= 2) Mogi decoders ("option B").
+        # Failure mode it targets: two slots on the SAME source with opposite-sign dV whose LOS fields nearly
+        # cancel (the K=2 trap: each slot ~85 mm, sum ~17 mm, second real source missed). Per date and per
+        # pair of sources (i, j), the cancelled fraction of their combined signal is
+        #     C_ij = 1 - (||G_i + G_j||^2 + eps) / (||G_i||^2 + ||G_j||^2 + eps)        (G in mm, coherent pixels)
+        #   C ~ 1  : near-perfect cancellation (trap, invisible equal-and-opposite pair)
+        #   C <= 0 : the fields add (any same-sign configuration) -> never penalised
+        #   C ~ 0  : one slot dead, or sources far apart -> not penalised
+        # penalty = mean over dates of sum over pairs of max(0, C_ij - threshold)^2  (max (1-threshold)^2).
+        # Physical assumption (state in write-ups): with threshold 0.7, closely stacked or <~2 km offset
+        # opposite-sign pairs (C ~ 0.8-0.95, barely resolvable from one weaker source) are penalised; stacked
+        # opposite pairs with clear depth contrast (2/6 km C=0.45, 2/8 km C=0.30), lateral pairs >= 5 km apart
+        # and all same-sign pairs are allowed. Redundant big+tiny co-located slots (C ~ 0.2) are NOT this
+        # term's job (dV-L1 sparsity / K selection). eps = n_valid_pixels * eps_mm^2 keeps C -> 0 when both
+        # fields are ~0 (no 0/0). NOT scaled by the delayed-penalty schedule (full weight from epoch 1).
+        cancel_cfg = config['trainer']['phys_vae'].get('dipole_cancel_penalty', {}) or {}
+        self.cancel_enabled = bool(cancel_cfg.get('enabled', False))
+        self.cancel_weight = float(cancel_cfg.get('weight', 0.0)) if self.cancel_enabled else 0.0
+        self.cancel_threshold = float(cancel_cfg.get('threshold', 0.7))
+        self.cancel_eps_mm = float(cancel_cfg.get('eps_mm', 0.5))
+        if self.cancel_enabled:
+            if self.cancel_weight <= 0.0:
+                raise ValueError("dipole_cancel_penalty.enabled=true but weight <= 0.")
+            if not 0.0 <= self.cancel_threshold < 1.0:
+                raise ValueError(f"dipole_cancel_penalty.threshold must be in [0, 1), got {self.cancel_threshold}")
+            if getattr(getattr(self.model, 'physics_model', None), 'n_sources', 1) < 2:
+                raise ValueError("dipole_cancel_penalty needs a multi-source physics decoder (n_sources >= 2).")
+            print(f"  [dipole_cancel_penalty] ON: weight={self.cancel_weight:g}, threshold={self.cancel_threshold:g}, "
+                  f"eps_mm={self.cancel_eps_mm:g} (max penalty per pair {(1 - self.cancel_threshold) ** 2:.3f})")
+
         # NEW: EMA prior configuration
         self.use_ema_prior = config['trainer']['phys_vae'].get('use_ema_prior', False)
 
@@ -332,6 +362,8 @@ class PhysVAETrainerSMPL(BaseTrainer):
             'temporal_smoothness',  # temporal smoothness penalty for Mogi source
             'dv_flux_penalty',  # dV flux-band penalty (squared excess outside Q*dt band, z-units)
             'dv_flux_frac_outside',  # fraction of consecutive-epoch intervals outside the flux band
+            'dipole_cancel_penalty',  # multi-source cancellation penalty (0 when off)
+            'cancel_frac_max',  # batch max of the cancelled fraction C over source pairs (diagnostic, always logged for K>=2)
             'c_norm',  # norm of coefficient vector
             'delta_norm',  # norm of residual vector
             's_norm',  # norm of scale parameters
@@ -544,6 +576,10 @@ class PhysVAETrainerSMPL(BaseTrainer):
             # 'decode' is split by the physics forward hook into physics_decode + residual_decode.
             with self.timer.phase('decode'):
                 x_PB, x_P, y, delta, c = self.model.decode(z_phy, z_aux, epoch=epoch, epochs_pretrain=self.epochs_pretrain, full=True, const=input_const)
+            # Per-source LOS of THIS decode (read now: later physics calls, e.g. iter_loss, overwrite it).
+            per_source_mm = getattr(self.model.physics_model, 'last_per_source_mm', None) if not self.no_phy else None
+            if per_source_mm is not None:
+                self.model.physics_model.last_per_source_mm = None   # drop the module's graph reference (no leak / deepcopy trap)
             t_mark = time.perf_counter()
 
             # Losses - Get separate KL terms for flexible combination
@@ -686,6 +722,20 @@ class PhysVAETrainerSMPL(BaseTrainer):
             else:
                 dv_flux_penalty, dv_flux_frac_outside = torch.tensor(0.0, device=data.device), 0.0
 
+            # NEW: dipole-cancellation penalty (multi-source only). The cancelled fraction is always computed for
+            # K >= 2 as a diagnostic (cheap: reuses the per-source fields of this decode); the penalty enters the
+            # loss only when enabled and after Stage-A pretraining.
+            if per_source_mm is not None and per_source_mm.shape[1] >= 2:
+                cancel_active = self.cancel_enabled and epoch >= self.epochs_pretrain
+                if cancel_active:
+                    dipole_cancel_penalty, cancel_frac_max = self._dipole_cancel_loss(per_source_mm, rec_mask_flat)
+                else:                                   # diagnostic only: no graph
+                    with torch.no_grad():
+                        _unused, cancel_frac_max = self._dipole_cancel_loss(per_source_mm, rec_mask_flat)
+                    dipole_cancel_penalty = torch.tensor(0.0, device=data.device)
+            else:
+                dipole_cancel_penalty, cancel_frac_max = torch.tensor(0.0, device=data.device), 0.0
+
             # Stage A: synthetic bootstrap (u-target)
             if not self.no_phy and epoch < self.epochs_pretrain:
                 synthetic_data_loss = self._synthetic_data_loss(data.shape[0])
@@ -720,6 +770,7 @@ class PhysVAETrainerSMPL(BaseTrainer):
                             + self.dv_l2_weight * dv_l2_penalty
                             + self.temporal_smoothness_weight * temporal_smoothness
                             + self.dv_flux_weight * dv_flux_penalty
+                            + self.cancel_weight * dipole_cancel_penalty
                             + self.iter_loss_weight * iter_loss)
                 else:
                     # --- ORIGINAL MODE ---
@@ -734,6 +785,7 @@ class PhysVAETrainerSMPL(BaseTrainer):
                            self.dv_l2_weight * dv_l2_penalty +
                            self.temporal_smoothness_weight * temporal_smoothness +
                            self.dv_flux_weight * dv_flux_penalty +
+                           self.cancel_weight * dipole_cancel_penalty +
                            self.iter_loss_weight * iter_loss)
                     
                     # Initialize capacity control variables for metrics (when not using capacity control)
@@ -783,6 +835,8 @@ class PhysVAETrainerSMPL(BaseTrainer):
             self.train_metrics.update('temporal_smoothness', temporal_smoothness.item())
             self.train_metrics.update('dv_flux_penalty', dv_flux_penalty.item())
             self.train_metrics.update('dv_flux_frac_outside', dv_flux_frac_outside)
+            self.train_metrics.update('dipole_cancel_penalty', dipole_cancel_penalty.item())
+            self.train_metrics.update('cancel_frac_max', cancel_frac_max)
 
             # NEW: Track iterative-refinement per-pass reconstruction loss
             self.train_metrics.update('iter_loss', iter_loss.item())
@@ -1161,6 +1215,43 @@ class PhysVAETrainerSMPL(BaseTrainer):
         # Return separate KLs for flexible combination
         return rec_loss, KL_u_phy, KL_z_aux
 
+
+    def _dipole_cancel_loss(self, per_source_mm, mask=None):
+        """
+        Dipole-cancellation penalty between every pair of sources (see __init__ 'dipole_cancel_penalty').
+
+        Inputs : per_source_mm [B, K, N] per-source LOS field, mm (graph attached), K >= 2.
+                 mask          [B, N] (1 = coherent pixel) or None (all pixels valid).
+        Outputs: penalty (scalar tensor) = mean over the B dates of sum over pairs of max(0, C_ij - threshold)^2,
+                 cancel_frac_max (float) = largest cancelled fraction C_ij in the batch (diagnostic).
+        C_ij = 1 - (||G_i + G_j||^2 + eps) / (||G_i||^2 + ||G_j||^2 + eps), eps = n_valid * eps_mm^2 (mm^2):
+        ~1 for opposite fields that cancel, <= 0 when they add, ~0 when one is dead or they do not overlap.
+        """
+        fields_mm = per_source_mm
+        if getattr(self, 'nuisance_ramp', False):
+            # The fit only sees ramp-removed fields (offset + plane projected out of target and prediction), so
+            # measure cancellation on the same projected fields. _remove_ramp is linear and acts on [rows, N].
+            n_batch, n_src, n_pix = fields_mm.shape
+            fields_mm = self._remove_ramp(fields_mm.reshape(n_batch * n_src, n_pix)).reshape(n_batch, n_src, n_pix)
+        if mask is not None:
+            fields_mm = fields_mm * mask.unsqueeze(1)
+        n_valid = (torch.full_like(fields_mm[:, 0, :1], fields_mm.shape[-1]) if mask is None
+                   else mask.sum(dim=1, keepdim=True)).squeeze(1)                       # [B] pixels
+        # clamp: a fully masked date would otherwise give 0/0 -> NaN
+        eps_mm2 = (n_valid * self.cancel_eps_mm ** 2).clamp(min=1e-12)                    # [B] mm^2
+        energy_mm2 = fields_mm.pow(2).sum(dim=-1)                                         # [B, K] mm^2
+        n_sources = fields_mm.shape[1]
+        penalty = torch.zeros_like(eps_mm2)
+        pair_max = []
+        # Pairwise only: K(K-1)/2 pairs, so for K > 2 the effective weight grows with K and a three-way
+        # cancellation (+, +, -) is not caught. Intended for K = 2.
+        for i in range(n_sources):
+            for j in range(i + 1, n_sources):
+                sum_energy_mm2 = (fields_mm[:, i] + fields_mm[:, j]).pow(2).sum(dim=-1)  # [B]
+                cancel_frac = 1.0 - (sum_energy_mm2 + eps_mm2) / (energy_mm2[:, i] + energy_mm2[:, j] + eps_mm2)
+                penalty = penalty + torch.clamp(cancel_frac - self.cancel_threshold, min=0.0).pow(2)
+                pair_max.append(cancel_frac.detach().max())
+        return penalty.mean(), float(torch.stack(pair_max).max())                        # one host sync
 
     def _synthetic_data_loss(self, batch_size):
         """

@@ -16,6 +16,8 @@
 #              sampling noise is on (the old K=2 curvature arms had it on).
 #              --responsibility-routing-floor F (added 2026-12-08) turns on option A: each Mogi slot's reconstruction
 #              gradient is weighted per pixel by its share of the predicted deformation (min share F/K). Loss unchanged.
+#              --dipole-cancel-weight W [--dipole-cancel-threshold 0.7] (added 2026-12-08) turns on option B: penalises
+#              slot pairs whose LOS fields cancel (cancelled fraction C above the threshold), at full weight from epoch 1.
 # Date:        2026-10-23
 
 import argparse
@@ -36,6 +38,13 @@ _hop_parser.add_argument('--responsibility-routing-floor', type=float, default=N
                          help='turn ON responsibility-weighted gradient routing (option A, added 2026-12-08) with this '
                               'floor in [0, 1]: each source gets its per-pixel share of the misfit gradient, min share floor/K. '
                               'Forward/loss values unchanged; off when omitted')
+_hop_parser.add_argument('--dipole-cancel-weight', type=float, default=None,
+                         help='turn ON the dipole-cancellation penalty (option B, added 2026-12-08) at this weight: '
+                              'penalises max(0, C - threshold)^2, C = cancelled fraction of each slot pair\'s LOS fields')
+_hop_parser.add_argument('--dipole-cancel-threshold', type=float, default=0.7,
+                         help='cancelled-fraction threshold in [0, 1) for --dipole-cancel-weight (default 0.7)')
+_hop_parser.add_argument('--dipole-cancel-eps-mm', type=float, default=0.5,
+                         help='per-pixel field scale (mm) below which a slot counts as dead for --dipole-cancel-weight')
 _hop_args, _remaining = _hop_parser.parse_known_args()
 # Both flags together = the combined arm (curvature smoothing + dV-L1, added 2026-10-27); see build_config_basinhop
 sys.argv = [sys.argv[0]] + _remaining       # run_k2_tune_keepbest -> delayedpen -> run_k2_tune parse the rest
@@ -94,6 +103,14 @@ def build_config_basinhop(args, k_dir):
         # slots (model/model_phys_smpl.py _MultiMogiMixin). Changes only the backward pass, so it combines with any arm.
         cfg['arch']['args']['responsibility_routing'] = {'enabled': True,
                                                          'floor': float(_hop_args.responsibility_routing_floor)}
+    if _hop_args.dipole_cancel_weight is not None:
+        # Option B (2026-12-08): penalise opposite-sign slot pairs whose LOS fields cancel (the K=2 dipole trap).
+        # Not scaled by the delayed-penalty schedule, so it is at full weight from epoch 1 in every arm.
+        if _hop_args.dipole_cancel_weight <= 0.0 or not 0.0 <= _hop_args.dipole_cancel_threshold < 1.0:
+            raise ValueError("--dipole-cancel-weight must be > 0 and --dipole-cancel-threshold in [0, 1)")
+        cfg['trainer']['phys_vae']['dipole_cancel_penalty'] = {
+            'enabled': True, 'weight': float(_hop_args.dipole_cancel_weight),
+            'threshold': float(_hop_args.dipole_cancel_threshold), 'eps_mm': float(_hop_args.dipole_cancel_eps_mm)}
     if int(cfg['trainer']['early_stop']) < int(cfg['trainer']['epochs']):
         raise ValueError("basin hopping needs early_stop >= epochs (no early stopping)")
     return cfg
