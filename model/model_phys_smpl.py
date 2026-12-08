@@ -927,6 +927,43 @@ class _MultiMogiMixin:
         self.n_obs = n_obs
         self.param_names = multimogi_param_names(self.n_sources)
 
+        # --- Optional responsibility-weighted gradient routing (option "A") ---
+        # Config: arch.args.responsibility_routing = {"enabled": true, "floor": 0.1}
+        # Each source's gradient is weighted per pixel by its share of the predicted
+        # deformation there, so a source responds mainly to the misfit inside its own
+        # footprint instead of to the other source's misfit anywhere in the scene.
+        # The FORWARD value is unchanged (equal to rounding: ~1e-7 rel. in float32, ~1e-14 in
+        # float64) -> loss values, validation, inference and dumps are unaffected; only the
+        # backward pass differs. The routed gradient is NOT the gradient of any scalar loss
+        # (shares are state-dependent and detached): treat it as a gradient-routing heuristic.
+        routing_cfg = config['arch']['args'].get('responsibility_routing', {}) or {}
+        self.routing_enabled = bool(routing_cfg.get('enabled', False)) and self.n_sources > 1
+        # floor epsilon in [0, 1]: share_k <- (1 - floor) * share_k + floor / K.
+        # floor = 0 -> pure responsibility (dead slot gets NO gradient);
+        # floor = 1 -> uniform 1/K (= the plain joint loss gradient scaled by 1/K).
+        self.routing_floor = float(routing_cfg.get('floor', 0.1))
+        if not 0.0 <= self.routing_floor <= 1.0:
+            raise ValueError(f"responsibility_routing.floor must be in [0, 1], got {self.routing_floor}")
+        # Tiny field magnitude (mm) so all-zero pixels split evenly (1/K) instead of 0/0.
+        self.routing_tiny_mm = 1e-6
+        if self.routing_enabled:
+            print(f"  [multi-source] responsibility routing ON: K={self.n_sources}, "
+                  f"floor={self.routing_floor:g} (min share per source = {self.routing_floor / self.n_sources:.3f})")
+
+    def responsibility_shares(self, d_los_per_source_mm:torch.Tensor):
+        """
+        Per-pixel share of the predicted deformation owned by each source (option A).
+
+        Input : d_los_per_source_mm [B, K, N_obs] LOS of every source, mm.
+        Output: shares [B, K, N_obs], dimensionless, sum over K = 1 at every pixel.
+                share_k = |d_k| / sum_j |d_j|, then mixed with the uniform 1/K by the floor.
+        Computed on DETACHED fields: the shares are bookkeeping, not optimised, otherwise a
+        source could cut its blame by shrinking its own field to zero.
+        """
+        magnitude_mm = d_los_per_source_mm.detach().abs() + self.routing_tiny_mm
+        shares = magnitude_mm / magnitude_mm.sum(dim=1, keepdim=True)
+        return (1.0 - self.routing_floor) * shares + self.routing_floor / self.n_sources
+
     def per_source_los_mm(self, z_phy:torch.Tensor):
         """Unsummed LOS of every source, mm (+ toward satellite): [B, K, N_obs]."""
         n_batch = z_phy.shape[0]
@@ -937,7 +974,16 @@ class _MultiMogiMixin:
         return d_los.reshape(n_batch, self.n_sources, self.n_obs)
 
     def forward(self, z_phy:torch.Tensor, const:dict=None):
-        d_los = self.per_source_los_mm(z_phy).sum(dim=1)          # superposition, [B, N_obs] mm
+        d_los_per_source_mm = self.per_source_los_mm(z_phy)       # [B, K, N_obs] mm
+        if self.routing_enabled and torch.is_grad_enabled():
+            # Gradient-routing trick: w*d + (1-w)*stopgrad(d) has the VALUE d but the gradient
+            # w * (dL/dd). Summed over sources, every source k receives
+            #   dL/dtheta_k = -2 J_k^T (share_k * residual)
+            # i.e. the misfit is shared out pixel by pixel by ownership of the deformation.
+            shares = self.responsibility_shares(d_los_per_source_mm)
+            d_los_per_source_mm = (shares * d_los_per_source_mm
+                                   + (1.0 - shares) * d_los_per_source_mm.detach())
+        d_los = d_los_per_source_mm.sum(dim=1)                    # superposition, [B, N_obs] mm
         return (d_los - self.x_mean.to(d_los.device)) / self.x_scale.to(d_los.device)
 
 

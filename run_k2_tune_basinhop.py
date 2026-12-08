@@ -14,6 +14,8 @@
 #              Both flags together (added 2026-10-27) = combined arm: smoothing + dV-L1 from epoch 1, needs the same
 #              --off-epochs 0 --ramp-epochs 0 --kl-stays-off. Pass --kl-stays-off with smoothing alone too, or z_phy
 #              sampling noise is on (the old K=2 curvature arms had it on).
+#              --responsibility-routing-floor F (added 2026-12-08) turns on option A: each Mogi slot's reconstruction
+#              gradient is weighted per pixel by its share of the predicted deformation (min share F/K). Loss unchanged.
 # Date:        2026-10-23
 
 import argparse
@@ -30,6 +32,10 @@ _hop_parser.add_argument('--temporal-smoothness-weight', type=float, default=Non
 _hop_parser.add_argument('--dv-l1-weight', type=float, default=None,
                          help='turn ON the dV-L1 sparsity penalty (u-space) at this weight (with --temporal-smoothness-weight too = combined arm); KL stays off; '
                               'needs --off-epochs 0 --ramp-epochs 0 --kl-stays-off')
+_hop_parser.add_argument('--responsibility-routing-floor', type=float, default=None,
+                         help='turn ON responsibility-weighted gradient routing (option A, added 2026-12-08) with this '
+                              'floor in [0, 1]: each source gets its per-pixel share of the misfit gradient, min share floor/K. '
+                              'Forward/loss values unchanged; off when omitted')
 _hop_args, _remaining = _hop_parser.parse_known_args()
 # Both flags together = the combined arm (curvature smoothing + dV-L1, added 2026-10-27); see build_config_basinhop
 sys.argv = [sys.argv[0]] + _remaining       # run_k2_tune_keepbest -> delayedpen -> run_k2_tune parse the rest
@@ -81,6 +87,13 @@ def build_config_basinhop(args, k_dir):
             raise ValueError("--dv-l1-weight needs --off-epochs 0 --ramp-epochs 0 --kl-stays-off")
         cfg['trainer']['phys_vae'].update(dv_l1_weight=float(_hop_args.dv_l1_weight), dv_penalty_space='u',
                                           dv_l2_weight=0.0, temporal_smoothness_weight=0.0, use_kl_term_z_phy=False)
+    if _hop_args.responsibility_routing_floor is not None:
+        if not 0.0 <= _hop_args.responsibility_routing_floor <= 1.0:   # fail at config build, not inside the job
+            raise ValueError(f"--responsibility-routing-floor must be in [0, 1], got {_hop_args.responsibility_routing_floor}")
+        # Option A (2026-12-08): per-pixel responsibility routing of the reconstruction gradient between the K Mogi
+        # slots (model/model_phys_smpl.py _MultiMogiMixin). Changes only the backward pass, so it combines with any arm.
+        cfg['arch']['args']['responsibility_routing'] = {'enabled': True,
+                                                         'floor': float(_hop_args.responsibility_routing_floor)}
     if int(cfg['trainer']['early_stop']) < int(cfg['trainer']['epochs']):
         raise ValueError("basin hopping needs early_stop >= epochs (no early stopping)")
     return cfg
