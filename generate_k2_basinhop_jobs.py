@@ -17,6 +17,8 @@
 #              --noise-tag n050 runs the same recipe on the SNR 6 album (added 2026-10-23).
 #              --noise-set E2 --noise-tag n035 (added 2026-10-26): same sources, independent Marapi noise days
 #              (E2_S3_K2_separated_n035, SNR 11.8, built by make_snr_scaled_albums --nonoise-album E1_S3_K2_separated).
+#              --arms observe_route01 slot_resid_route01 (added 2026-12-08): option A responsibility-weighted gradient
+#              routing between the two Mogi slots (floor 0.1) on top of the observe / slot_resid recipes.
 #              Save root saved/multisource_k2_tune, tags k2tune_snr<noise-set><noise-tag>bh_<arm>_seed<S>.
 # Date:        2026-10-23
 
@@ -49,6 +51,12 @@ EXTRA_FLAGS = {'slot_resid_box60': ' --amp-box-anchor-mm 60', 'observe_box60': '
                'slot_resid_curv15000': ' --temporal-smoothness-weight 15000',
                'slot_resid_curv5000': ' --temporal-smoothness-weight 5000',
                'observe_curv15000': ' --temporal-smoothness-weight 15000'}
+ARMS.update({  # Responsibility-weighted gradient routing (option A, floor 0.1), penalties off as observe/slot_resid, 2026-12-08
+    'observe_route01': ('off', 0.5, 'baseline recipe + responsibility routing (floor 0.1)'),
+    'slot_resid_route01': ('slot_resid', 0.5, 'residual-guided slot move + responsibility routing (floor 0.1)'),
+})
+EXTRA_FLAGS.update({'observe_route01': ' --responsibility-routing-floor 0.1',
+                    'slot_resid_route01': ' --responsibility-routing-floor 0.1'})
 OFF_EPOCHS = {arm: 0 for arm in ('slot_resid_curv15000', 'slot_resid_curv5000', 'observe_curv15000')}   # default 400
 
 
@@ -86,6 +94,8 @@ def main():
     for name, *_ in jobs:
         if os.path.exists(os.path.join(out_dir, f'{name}.pbs')):
             raise FileExistsError(name)
+    if os.path.exists(os.path.join(out_dir, 'submit_all.sh')):   # check BEFORE writing any .pbs (no orphan scripts)
+        raise FileExistsError(os.path.join(args.out_dir, 'submit_all.sh'))
 
     print(f"[2/2] Writing PBS scripts to {args.out_dir}/...")
     submit = ['#!/bin/bash', f'# Submit from the project root: bash {args.out_dir}/submit_all.sh', 'set -e']
