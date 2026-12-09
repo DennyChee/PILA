@@ -54,6 +54,11 @@ ARMS = {  # arm label: tag template
     # compare against the fresh 2026-12-08 observe / slot_resid reruns (same tags as above, new code)
     'observe_route01 (warm restarts + routing)': 'k2tune_snrE1{noise}bh_observe_route01_seed{seed}',
     'bh_slot_resid_route01': 'k2tune_snrE1{noise}bh_slot_resid_route01_seed{seed}',
+    # dipole-cancellation penalty (option B, threshold 0.7), added 2026-12-09; warm-restart recipe,
+    # compare against 'observe_std (warm restarts, rerun)' (3/16 on 2026-12-08)
+    'observe_cancel3e3 (warm restarts + cancel w3e3)': 'k2tune_snrE1{noise}bh_observe_cancel3e3_seed{seed}',
+    'observe_cancel1e4 (warm restarts + cancel w1e4)': 'k2tune_snrE1{noise}bh_observe_cancel1e4_seed{seed}',
+    'observe_cancel3e4 (warm restarts + cancel w3e4)': 'k2tune_snrE1{noise}bh_observe_cancel3e4_seed{seed}',
 }
 CHECKPOINTS = {'final': 'fit_K2.npz', 'lowest_val': os.path.join('lowest_loss', 'fit_K2.npz'),
                'basin_best': os.path.join('basin_best', 'fit_K2.npz')}
