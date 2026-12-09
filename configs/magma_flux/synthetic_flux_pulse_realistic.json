@@ -1,0 +1,13 @@
+{
+    "volcano": "synthetic_flux_pulse_realistic",
+    "q_min_magma_m3_per_yr": 0.0,
+    "q_max_magma_m3_per_yr": 45000000.0,
+    "chamber_ratio": 1.0,
+    "volume_floor_m3": 0.0,
+    "source": "pulse: envelope = 1.5x the 3e7 BACKGROUND rate only, as if the user did not know a pulse would happen; the 3.3e8 pulse deliberately breaks it (8 % of intervals).",
+    "notes": [
+        "chamber_ratio = 1.0: synthetic truth is chamber volume.",
+        "Rule: envelope = 1.5x the design's extreme rates (same rule as synthetic_flux_irregular_plausible); not fitted to the inversion.",
+        "volume_floor_m3 = 0: same band for clean and all noise levels so arms are comparable."
+    ]
+}

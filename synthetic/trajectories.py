@@ -184,14 +184,26 @@ def cumulative_volume_from_flux(t_days, flux_segments, volume_start_m3=0.0):
     """
     Exact cumulative volume change for a piecewise-constant volume-rate history.
 
-    dV(t) = volume_start + sum_seg q_seg * |[seg_start, seg_end] intersect [0, t]| / 365.25
+    dV(t) = volume_start + sum_seg integral_{seg_start}^{min(t, seg_end)} q_seg(tau) dtau
+
+    Each segment's rate shape (all integrated EXACTLY, no time-stepping):
+      * constant (default)          q(tau) = q0
+      * linear ramp ('q_end_m3_per_yr')
+                                    q(tau) = q0 + (q_end - q0) * (tau - start) / (end - start)
+      * exponential ('decay_tau_days')
+                                    q(tau) = q0 * exp(-(tau - start) / tau_decay)
+    A segment may not set both shape keys.
 
     Parameters
     ----------
     t_days          : array [n_epoch]   elapsed days since epoch 0.
-    flux_segments   : list of dict       {'start_day', 'end_day', 'q_m3_per_yr'}; the rate is
-                                         the CHAMBER volume rate (what Mogi dV represents).
-                                         Time not covered by any segment has zero flux.
+    flux_segments   : list of dict       {'start_day', 'end_day', 'q_m3_per_yr'
+                                         [, 'q_end_m3_per_yr' | 'decay_tau_days']}; the rate is
+                                         the CHAMBER volume rate (what Mogi dV represents),
+                                         m^3/yr; negative = withdrawal (deflation).
+                                         Time not covered by any segment has zero flux;
+                                         OVERLAPPING segments ADD (used for a pulse on top
+                                         of a background rate).
     volume_start_m3 : float              dV at t=0 (0 for a cumulative series referenced to
                                          epoch 0).
 
@@ -205,14 +217,32 @@ def cumulative_volume_from_flux(t_days, flux_segments, volume_start_m3=0.0):
         seg_start_day, seg_end_day = float(segment['start_day']), float(segment['end_day'])
         if seg_end_day <= seg_start_day:
             raise ValueError(f"Flux segment end_day <= start_day: {segment}")
+        if 'q_end_m3_per_yr' in segment and 'decay_tau_days' in segment:
+            raise ValueError(f"Flux segment sets both q_end_m3_per_yr and decay_tau_days: {segment}")
+        q_start_m3_per_yr = float(segment['q_m3_per_yr'])
         # Days of this segment elapsed by time t (0 before it starts, full length after it ends).
         overlap_days = np.clip(t_days, seg_start_day, seg_end_day) - seg_start_day
-        dv_m3 += float(segment['q_m3_per_yr']) * overlap_days / DAYS_PER_YEAR
+        if 'q_end_m3_per_yr' in segment:
+            # Linear ramp: integral of q0 + slope*s ds from 0 to overlap = q0*o + slope*o^2/2.
+            q_end_m3_per_yr = float(segment['q_end_m3_per_yr'])
+            slope_m3_per_yr_per_day = (q_end_m3_per_yr - q_start_m3_per_yr) / (seg_end_day - seg_start_day)
+            volume_m3 = (q_start_m3_per_yr * overlap_days
+                         + 0.5 * slope_m3_per_yr_per_day * overlap_days ** 2) / DAYS_PER_YEAR
+        elif 'decay_tau_days' in segment:
+            # Exponential decay: integral of q0*exp(-s/tau) ds from 0 to o = q0*tau*(1 - exp(-o/tau)).
+            decay_tau_days = float(segment['decay_tau_days'])
+            if decay_tau_days <= 0:
+                raise ValueError(f"decay_tau_days must be > 0: {segment}")
+            volume_m3 = (q_start_m3_per_yr * decay_tau_days
+                         * (1.0 - np.exp(-overlap_days / decay_tau_days))) / DAYS_PER_YEAR
+        else:
+            volume_m3 = q_start_m3_per_yr * overlap_days / DAYS_PER_YEAR
+        dv_m3 += volume_m3
     return dv_m3
 
 
 def flux_history_trajectory(model_name, t_days, geometry, amplitude_key, flux_segments,
-                            volume_start_m3=0.0):
+                            volume_start_m3=0.0, geometry_end=None):
     """
     Static-geometry trajectory whose amplitude follows a real-time flux history.
 
@@ -227,6 +257,10 @@ def flux_history_trajectory(model_name, t_days, geometry, amplitude_key, flux_se
     geometry      : dict of fixed physical SI params (everything except amplitude_key).
     amplitude_key : 'dV'.
     flux_segments, volume_start_m3 : see cumulative_volume_from_flux.
+    geometry_end  : optional dict, same keys as `geometry` (any subset). When given, each
+                    listed geometry param moves LINEARLY IN REAL TIME from geometry[key] at
+                    t_days[0] to geometry_end[key] at t_days[-1] (constant migration speed,
+                    so irregular sampling gives uneven per-interval steps). None = static.
 
     Returns
     -------
@@ -241,11 +275,22 @@ def flux_history_trajectory(model_name, t_days, geometry, amplitude_key, flux_se
     missing = [name for name in param_names if name != amplitude_key and name not in geometry]
     if missing:
         raise ValueError(f"geometry missing {missing} for {model_name}")
+    geometry_end = geometry_end or {}
+    unknown_end_keys = [name for name in geometry_end if name not in geometry or name == amplitude_key]
+    if unknown_end_keys:
+        raise ValueError(f"geometry_end has keys not in geometry (or the amplitude): {unknown_end_keys}")
+    t_days = np.asarray(t_days, dtype=np.float64)
     n_epochs = len(t_days)
+    # Fraction of the real-time span elapsed at each epoch (0 at first date, 1 at last).
+    time_span_days = t_days[-1] - t_days[0]
+    time_fraction = (t_days - t_days[0]) / time_span_days if time_span_days > 0 else np.zeros(n_epochs)
     params = np.zeros((n_epochs, len(param_names)), dtype=np.float64)
     for j, name in enumerate(param_names):
         if name == amplitude_key:
             params[:, j] = cumulative_volume_from_flux(t_days, flux_segments, volume_start_m3)
+        elif name in geometry_end:
+            start_value, end_value = float(geometry[name]), float(geometry_end[name])
+            params[:, j] = start_value + (end_value - start_value) * time_fraction
         else:
             params[:, j] = float(geometry[name])
     return param_names, params
