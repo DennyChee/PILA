@@ -645,6 +645,10 @@ class PhysVAETrainerSMPL(BaseTrainer):
                     iter_loss = iter_loss + ((k + 1) / K) * rec_k
                 if num_inter > 0:
                     iter_loss = iter_loss / num_inter
+                # The intermediate physics passes above re-set the module's graph-attached per-source cache;
+                # drop it again so no graph is held between steps (leak / deepcopy trap, PR #15 review).
+                if getattr(self.model.physics_model, 'last_per_source_mm', None) is not None:
+                    self.model.physics_model.last_per_source_mm = None
 
             # Calculate weighted KL loss
             kl_loss = beta_z_phy * kl_u_phy + beta_z_aux * kl_z_aux
