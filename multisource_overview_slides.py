@@ -11,6 +11,7 @@
 #   red    = PILA (dashed = before refinement, solid = refined)
 #   blue   = PILA trained with temporal-smoothness penalties (curv + dV-L1)
 #   grey   = context / "didn't work"
+#   backup B3/B4 only: sand shading = allowed dV-flux band, orange = step outside the band (penalised)
 # Units: LOS displacement in mm (+ toward satellite), positions/depth in km, dV in m^3, time in s.
 
 import argparse
@@ -41,6 +42,12 @@ K2_STUDY_INDEX = os.path.join(PROJECT_ROOT, "figures/k2_study_figures_20261009/S
 SEQ_STEP3_DIR = os.path.join(PROJECT_ROOT, "figures/multisource_seq/step3_std")
 REFINE_COMPARE_DIR = os.path.join(PROJECT_ROOT, "figures/multisource_k2_wide/refine_compare")
 RESIDUAL_CHECK_CSV = os.path.join(PROJECT_ROOT, "figures/multisource_k2_wide/residual_check/residual_share_summary.csv")
+FLUX_SPEC_DIR = os.path.join(PROJECT_ROOT, "synthetic/specs")                  # flux scenario spec JSONs
+FLUX_BAND_PLAUSIBLE_JSON = os.path.join(PROJECT_ROOT, "configs/magma_flux/synthetic_flux_irregular_plausible.json")
+FLUX_SCENARIOS = ["acceldecay", "pulse", "deflation", "moving"]
+FLUX_WEIGHT_PICK = 1.5e7               # dV flux-band weight picked by the stage-1 weight sweep
+DV_SPAN_SYMDV_M3 = 4.0e8               # width of the dV prior box in configs/mogi_paras_symdV.json (-2e8..+2e8)
+DAYS_PER_YEAR = 365.25
 
 # --- Colour roles ---
 C_TRUTH = COLOURS["ink"]
@@ -49,6 +56,8 @@ C_PILA = "#c0392b"
 C_PENALTY = "#2a78d6"
 C_GREY = COLOURS["context"]
 C_LIGHT = COLOURS["light"]
+C_BAND_FILL = "#efe6cf"                # allowed flux band (backup B3/B4)
+C_BAND_OUT = COLOURS["horizontal"]     # step outside the band = penalised (backup B3/B4)
 
 ARM_ORIGINAL = "slot_resid"
 ARM_PENALTY = "slot_resid_curv15000_dvl1u300"
@@ -1255,12 +1264,189 @@ def slide_backup_residual(inputs, out_dir):
     save_slide(fig, out_dir, "slideB2_residual")
 
 
+def load_flux_spec(scenario):
+    """Read a Mogi flux scenario spec JSON (synthetic/specs/marapi_mogi_flux_<scenario>.json); returns a dict."""
+    spec_path = os.path.join(FLUX_SPEC_DIR, f"marapi_mogi_flux_{scenario}.json")
+    if not os.path.exists(spec_path):
+        raise FileNotFoundError(spec_path)
+    with open(spec_path) as handle:
+        return json.load(handle)
+
+
+def acquisition_days(spec):
+    """Elapsed days of every acquisition from the spec's dates_override ([[count, gap_days], ...])."""
+    gaps_days = []
+    for count, gap_days in spec["dates_override"]["segments"]:
+        gaps_days += [gap_days] * count
+    return np.concatenate([[0.0], np.cumsum(gaps_days)]).astype(float)
+
+
+def load_plausible_band():
+    """(q_min, q_max) chamber rates in m^3/yr from the 'plausible' synthetic flux JSON (chamber_ratio applied)."""
+    with open(FLUX_BAND_PLAUSIBLE_JSON) as handle:
+        entry = json.load(handle)
+    ratio = float(entry.get("chamber_ratio", 1.0))       # magma -> chamber volume rate, as in the trainer
+    return entry["q_min_magma_m3_per_yr"] / ratio, entry["q_max_magma_m3_per_yr"] / ratio
+
+
+def slide_backup_flux_how(inputs, out_dir):
+    """Backup B3: how the dV flux band works (cone sketch + the rule), numbers from the synthetic test design."""
+    q_min_m3_per_yr, q_max_m3_per_yr = load_plausible_band()
+    irregular_spec = load_flux_spec("irregular")
+    q_true_m3_per_yr = irregular_spec["trajectory"]["flux_segments"][0]["q_m3_per_yr"]   # 3e7 inflation rate
+    short_gap_days, long_gap_days = 12.0, 90.0                                           # gaps in the test cube
+    to_mm3 = lambda volume_m3: volume_m3 / 1e6                                           # m^3 -> 10^6 m^3
+
+    fig, axes = new_slide("Backup B3: magma supply enters PILA as a band on each volume step, scaled by real time",
+                          mosaic=[["cone", "text"]], gridspec_kw=dict(width_ratios=[1.25, 1]))
+    axis = axes["cone"]
+    # --- three acquisitions: day 0, day 12 (12-day gap), day 102 (90-day gap) ---
+    day_0, day_1, day_2 = 0.0, short_gap_days, short_gap_days + long_gap_days
+    dv_0 = 0.0
+    dv_1 = to_mm3(q_true_m3_per_yr * short_gap_days / DAYS_PER_YEAR)                     # true step over 12 d
+    short_upper = to_mm3(q_max_m3_per_yr * short_gap_days / DAYS_PER_YEAR)
+    long_lower = to_mm3(q_min_m3_per_yr * long_gap_days / DAYS_PER_YEAR)
+    long_upper = to_mm3(q_max_m3_per_yr * long_gap_days / DAYS_PER_YEAR)
+    true_long_step = to_mm3(q_true_m3_per_yr * long_gap_days / DAYS_PER_YEAR)
+    # allowed cones [Q_min*dt, Q_max*dt] starting at the previous date's dV
+    for (start_day, start_dv, end_day, lower, upper) in [(day_0, dv_0, day_1, 0.0, short_upper),
+                                                         (day_1, dv_1, day_2, long_lower, long_upper)]:
+        axis.fill([start_day, end_day, end_day], [start_dv, start_dv + lower, start_dv + upper],
+                  color=C_BAND_FILL, edgecolor=C_GREY, lw=1.2, zorder=1)
+    # allowed steps (truth rate, inside the band) in black
+    axis.plot([day_0, day_1, day_2], [dv_0, dv_1, dv_1 + true_long_step], "-o", color=C_TRUTH, ms=9, zorder=3)
+    # an example step that is too big (illustration, not a run): excess above the upper edge
+    too_big_dv = dv_1 + long_upper + 3.0
+    axis.plot([day_1, day_2], [dv_1, too_big_dv], "--", color=C_BAND_OUT, zorder=2)
+    axis.plot([day_2], [too_big_dv], "o", color=C_BAND_OUT, ms=9, zorder=3)
+    axis.annotate("", xy=(day_2 + 3, dv_1 + long_upper), xytext=(day_2 + 3, too_big_dv),
+                  arrowprops=dict(arrowstyle="<->", color=C_BAND_OUT, lw=2))
+    axis.text(day_2 + 6, (dv_1 + long_upper + too_big_dv) / 2 + 0.3,
+              "too big: excess\npenalty ∝ (excess / 400×10⁶ m³)²", ha="left", va="center", fontsize=12.5,
+              color=C_BAND_OUT)
+    axis.text(day_2 + 6, dv_1 + long_upper - 0.4, f"upper edge Q_max·90 d = {long_upper:.1f}", ha="left",
+              va="top", fontsize=12, color="#555555")
+    axis.text(day_2 + 6, dv_1 + true_long_step, "inside the band:\npenalty = 0", ha="left", va="center",
+              fontsize=13, color=C_TRUTH)
+    axis.text(day_2 + 6, dv_1 + long_lower, "lower edge Q_min·90 d = 0\n(any drop is penalised)", ha="left",
+              va="center", fontsize=12, color="#555555")
+    # label the two gap widths
+    axis.annotate(f"12-day gap: step up to {short_upper:.1f}", xy=(9, 0.8), xytext=(18, -1.6), fontsize=12.5,
+                  color="#444444", va="center", arrowprops=dict(arrowstyle="-", color=C_GREY, lw=1))
+    axis.text(day_1 + 54, dv_1 + 0.25,
+              f"90-day gap: step up to {long_upper:.1f}\n({long_gap_days / short_gap_days:.1f}× the 12-day step)",
+              ha="center", va="bottom", fontsize=12.5, color="#444444")
+    axis.set_xlim(-4, day_2 + 62)
+    axis.set_ylim(-2.5, too_big_dv + 2.5)
+    axis.set_xlabel("time since first acquisition (days)")
+    axis.set_ylabel("cumulative chamber dV (10⁶ m³)")
+    axis.set_title(f"true rate {q_true_m3_per_yr / 1e6:.0f}, band {q_min_m3_per_yr / 1e6:.0f}–"
+                   f"{q_max_m3_per_yr / 1e6:.0f} ×10⁶ m³/yr", fontsize=14)
+    axis.grid(axis="x", visible=False)
+
+    text_axis = axes["text"]
+    blank_axis(text_axis)
+    text_axis.text(0.0, 1.0,
+                   "The rule, for every pair of consecutive dates\n"
+                   "(real gap Δt in years):\n"
+                   "   allowed step  =  [ Q_min·Δt ,  Q_max·Δt ]\n\n"
+                   "• Inside the band the penalty is exactly 0:\n   dV is free to move.\n"
+                   "• Outside, it pushes back with the squared\n   excess, averaged over the intervals.\n"
+                   "• Q_min, Q_max: one JSON file per volcano\n"
+                   f"   (test: {q_min_m3_per_yr / 1e6:.0f} and {q_max_m3_per_yr / 1e6:.0f}×10⁶ m³/yr = "
+                   f"{q_max_m3_per_yr / q_true_m3_per_yr:.1f}× true rate).\n"
+                   "• Acts on the network's mean dV, inside each\n   7-date training window; off in pre-training;\n"
+                   "   source position (x, y, depth) not touched.\n"
+                   "• Replaces the old dV curvature, which\n   counted dates, not days.\n\n"
+                   "Training loss = misfit + KL\n"
+                   "   + 15000 · curvature(x, y, depth) + 300 · dV-L1\n"
+                   f"   + {FLUX_WEIGHT_PICK:.1e} · band   (band ≈ 0.5 % of the loss)".replace("e+07", "×10⁷"),
+                   fontsize=13.5, va="top", linespacing=1.3, transform=text_axis.transAxes)
+    terms(fig, "Terms:  band penalty = a soft extra cost in training, not a hard limit and not a Bayesian prior "
+               "(the network's prior stays N(0, I)).\nQ = supply rate as chamber volume per year (magma rate ÷ "
+               "chamber_ratio; ratio = 1 in synthetics).   400×10⁶ m³ = width of the dV prior box (−200 to +200).\n"
+               "Sketch: black = true steps, orange = an illustrative too-big step.", y=0.0)
+    save_slide(fig, out_dir, "slideB3_flux_band_how")
+
+
+def slide_backup_flux_unsteady(inputs, out_dir):
+    """Backup B4: one constant envelope vs the four unsteady-supply test scenarios (truth rate histories)."""
+    from synthetic.trajectories import cumulative_volume_from_flux    # project helper (exact integration)
+    q_min_m3_per_yr, q_max_m3_per_yr = load_plausible_band()
+    panel_titles = {"acceldecay": "speed up, then decay", "pulse": "36-day pulse on a steady rate",
+                    "deflation": "inflate, withdraw, inflate", "moving": "steady with a pause; source moves"}
+    panel_notes = {"acceldecay": "envelope must reach {peak:.0f}",
+                   "pulse": "brief violation:\ndoes the band clip\na real fast event?",
+                   "deflation": "needs Q_min < 0",
+                   "moving": "inside the band; movement\nis invisible to it (dV only)"}
+    fig, axes = new_slide("Backup B4: unsteady supply is handled by one constant envelope, not a time-varying rate",
+                          mosaic=[["acceldecay", "pulse", "text"], ["deflation", "moving", "text"]],
+                          gridspec_kw=dict(width_ratios=[1, 1, 1.15]))
+    for scenario in FLUX_SCENARIOS:
+        axis = axes[scenario]
+        spec = load_flux_spec(scenario)
+        segments = spec["trajectory"]["flux_segments"]
+        dates_days = acquisition_days(spec)
+        # daily rate (exact interval means from the cumulative volume) for drawing the truth history
+        daily_days = np.arange(0.0, dates_days[-1] + 1.0)
+        daily_rate = np.diff(cumulative_volume_from_flux(daily_days, segments)) / (1.0 / DAYS_PER_YEAR) / 1e6
+        # what the band actually sees: mean rate over each interval between acquisitions
+        interval_rate = np.diff(cumulative_volume_from_flux(dates_days, segments)) / (np.diff(dates_days) /
+                                                                                       DAYS_PER_YEAR)
+        frac_outside = np.mean((interval_rate > q_max_m3_per_yr) | (interval_rate < q_min_m3_per_yr))
+        axis.axhspan(q_min_m3_per_yr / 1e6, q_max_m3_per_yr / 1e6, color=C_BAND_FILL, zorder=0)
+        axis.stairs(daily_rate, daily_days, color=C_TRUTH, lw=2.2, baseline=None, zorder=2)
+        outside = np.clip(daily_rate, q_min_m3_per_yr / 1e6, q_max_m3_per_yr / 1e6)
+        axis.fill_between(daily_days[:-1], outside, daily_rate, step="post", color=C_BAND_OUT, alpha=0.55,
+                          lw=0, zorder=1)
+        axis.axhline(0, color=C_GREY, lw=1)
+        axis.set_xlim(0, dates_days[-1])
+        top = 360 if scenario == "pulse" else 110
+        axis.set_ylim(-80 if scenario != "pulse" else -30, top)
+        axis.set_title(panel_titles[scenario], fontsize=14)
+        note_y, note_va = {"acceldecay": (0.04, "bottom"), "pulse": (0.62, "top")}.get(scenario, (0.96, "top"))
+        axis.text(0.98, note_y, panel_notes[scenario].format(peak=daily_rate.max()) +
+                  (f"\n{100 * frac_outside:.0f} % of intervals\noutside 0–{q_max_m3_per_yr / 1e6:.0f}" if scenario == "pulse"
+                   else f"\n{100 * frac_outside:.0f} % of intervals outside 0–{q_max_m3_per_yr / 1e6:.0f}"),
+                  ha="right", va=note_va, fontsize=11.5, transform=axis.transAxes,
+                  bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="none", alpha=0.8))
+        axis.grid(axis="x", visible=False)
+    for scenario in ["deflation", "moving"]:
+        axes[scenario].set_xlabel("day")
+    for scenario in ["acceldecay", "deflation"]:
+        axes[scenario].set_ylabel("true rate (10⁶ m³/yr)")
+    axes["deflation"].text(30, 15, "band used so far", va="center", fontsize=11.5,
+                            color="#7a6a3a")
+
+    text_axis = axes["text"]
+    blank_axis(text_axis)
+    text_axis.text(0.0, 1.0,
+                   "• The code takes ONE Q_min and ONE Q_max for\n   the whole series. Unsteady supply is given\n"
+                   "   as an envelope: Q_min ≤ every expected rate\n   ≤ Q_max.\n\n"
+                   "• The band does not force a steady rate: any\n   history inside costs 0. Speed-ups, slow-downs\n"
+                   "   and pauses are free; only too-fast steps (and,\n   with Q_min = 0, withdrawals) are pushed back.\n\n"
+                   "• Wider = safer but constrains less (lets more\n   atmospheric noise into dV). Earlier test: too\n"
+                   "   tight (0.3× truth) biased dV low by 11–17 %\n   on noisy data; 5× too loose lost nothing.\n\n"
+                   "• A time-varying band needs the timing of supply\n   changes in advance: unknown on real data, and\n"
+                   "   on synthetics it would mean using the truth.\n\n"
+                   "→ The 4 tests ask: does one generic envelope\n   still help when supply is unsteady?\n"
+                   "   Bands for pulse and deflation: to be decided.",
+                   fontsize=13, va="top", linespacing=1.25, transform=text_axis.transAxes)
+    terms(fig, "Terms:  envelope = one constant range [Q_min, Q_max] wide enough for every rate you expect.   "
+               "Rate = chamber volume change per year (Mogi source).   All 4 cubes: 76 irregular dates over 1038 days "
+               "(gaps 6–90 d).   Sand = the band used in the earlier tests (0–45); orange = true rate outside it.   "
+               "'% of intervals' uses the mean rate between acquisitions, which is what the band sees.", y=0.0)
+    save_slide(fig, out_dir, "slideB4_flux_unsteady")
+
+
 SLIDES = [slide_question, slide_pila_how, slide_classical_how, slide_synthetic_data, slide_scenarios,
           slide_noise_levels, slide_success_rule, slide_glossary_training, slide_glossary_failures, slide_timeline,
           slide_sequential, slide_trap, slide_noisy_fail, slide_basinhop, slide_nonstatic, slide_autopsy,
           slide_wide_design, slide_refinement_how, slide_headline, slide_refinement_key, slide_offset, slide_misfit,
           slide_penalties, slide_jitter, slide_example_album, slide_timing, slide_worked_table, slide_next_cost,
-          slide_next_science, slide_takehome, slide_backup_steps, slide_backup_residual]
+          slide_next_science, slide_takehome, slide_backup_steps, slide_backup_residual,
+          slide_backup_flux_how, slide_backup_flux_unsteady]
+SLIDES_WITHOUT_INPUTS = {slide_backup_flux_how, slide_backup_flux_unsteady}
 
 
 def main():
@@ -1270,8 +1456,13 @@ def main():
     args = parser.parse_args()
     t_total = time.time()
     apply_style()
-    inputs = load_inputs()
     chosen = [int(v) for v in args.only.split(",") if v.strip()] or list(range(1, len(SLIDES) + 1))
+    # The flux-band backups read only their own spec/config JSONs, so skip the campaign tables for them
+    if all(SLIDES[number - 1] in SLIDES_WITHOUT_INPUTS for number in chosen):
+        print("[1/3] Selected slides need no campaign tables; skipping load_inputs().")
+        inputs = {}
+    else:
+        inputs = load_inputs()
     print(f"[2/3] Drawing {len(chosen)} slides...")
     for number in chosen:
         SLIDES[number - 1](inputs, args.out_dir)

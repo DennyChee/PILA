@@ -1,0 +1,62 @@
+{
+  "model": "mogi",
+  "base_scene": {
+    "timeseries": "synthetic/marapi_grid/base_timeseries.h5",
+    "geometry": "synthetic/marapi_grid/geo_geometryRadar.h5",
+    "mask": "synthetic/marapi_grid/geo_maskTempCoh.h5",
+    "lat0": -0.38,
+    "lon0": 100.47
+  },
+  "dates_override": {
+    "start": "20200101",
+    "segments": [
+      [
+        24,
+        12
+      ],
+      [
+        20,
+        6
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        15,
+        24
+      ],
+      [
+        15,
+        12
+      ]
+    ]
+  },
+  "trajectory": {
+    "type": "flux_history",
+    "amplitude_key": "dV",
+    "geometry": {
+      "xcen": 3000.0,
+      "ycen": 3000.0,
+      "d": 3000.0
+    },
+    "volume_start_m3": 0.0,
+    "flux_segments": [
+      {
+        "start_day": 0,
+        "end_day": 1038,
+        "q_m3_per_yr": 30000000.0
+      },
+      {
+        "start_day": 300,
+        "end_day": 336,
+        "q_m3_per_yr": 300000000.0
+      }
+    ]
+  },
+  "paras": "configs/mogi_paras_symdV.json",
+  "name": "marapi_mogi_flux_pulse_clean",
+  "noise": {
+    "type": "none"
+  }
+}

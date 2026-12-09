@@ -267,7 +267,8 @@ def generate(spec):
         # Amplitude from a piecewise-constant CHAMBER volume-rate history in REAL time.
         param_names, params = traj.flux_history_trajectory(
             model_name, t_days[:n_epochs], tr['geometry'], tr['amplitude_key'],
-            tr['flux_segments'], tr.get('volume_start_m3', 0.0))
+            tr['flux_segments'], tr.get('volume_start_m3', 0.0),
+            geometry_end=tr.get('geometry_end'))   # optional linear real-time migration
     else:
         raise ValueError(f"Unknown trajectory type '{tr['type']}'")
 
